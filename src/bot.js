@@ -27,7 +27,7 @@ export function getDebugInfo(userId) { // Πληροφορίες για την �
 } // Τέλος της getDebugInfo
 
 function applyToolResult(session, name, args, result) { // Ενημερώνει τη δομημένη μνήμη (booking) από το αποτέλεσμα ενός tool
-  if (name === "saveBookingDetails" && result.ok) { // Ο πελάτης είπε κάποιο στοιχείο
+  if (name === "saveBookingDetails" && result.saved) { // Ο πελάτης είπε κάποιο στοιχείο
     updateBooking(session.booking, result.saved); // Το κρατάμε στη μνήμη
   } else if (name === "createBooking" && result.ok) { // Η κράτηση ολοκληρώθηκε
     session.booking = emptyBooking(); // Καθαρίζει για την επόμενη

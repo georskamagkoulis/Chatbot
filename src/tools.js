@@ -41,7 +41,7 @@ export const TOOL_DEFINITIONS = [ // Στέλνονται στο πεδίο "too
     type: "function", // Είδος: συνάρτηση
     function: { // Περιγραφή
       name: "saveBookingDetails", // Όνομα
-      description: "Αποθηκεύει στη μνήμη της συζήτησης στοιχεία κράτησης που είπε ρητά ο πελάτης. Δεν κλείνει ραντεβού.", // Τι κάνει
+      description: "Σημειώνει στη μνήμη της συζήτησης στοιχεία που είπε ρητά ο πελάτης. ΔΕΝ κλείνει ραντεβού και δεν το λες στον πελάτη ως κράτηση.", // Τι κάνει
       parameters: { // JSON Schema των ορισμάτων
         type: "object", // Αντικείμενο
         properties: { // Όλα προαιρετικά: στέλνονται μόνο όσα είπε ο πελάτης
@@ -210,7 +210,11 @@ function saveBookingDetails(args) { // Δεν γράφει τίποτα στον
   for (const field of ["name", "service", "date", "time"]) { // Τα γνωστά πεδία
     if (typeof args[field] === "string" && args[field].trim() !== "") saved[field] = args[field].trim(); // Μόνο μη κενά κείμενα
   } // Τέλος του βρόχου
-  return { ok: true, saved }; // Επιστρέφει τι κρατήθηκε
+  return { // Χωρίς "ok: true", για να μη μπερδεύεται το μοντέλο με την επιτυχία του createBooking
+    saved, // Τι κρατήθηκε στη μνήμη
+    bookingCreated: false, // Ρητά: δεν έγινε κράτηση
+    note: "Τα στοιχεία σημειώθηκαν. ΔΕΝ έγινε κράτηση. Ραντεβού κλείνει μόνο το createBooking.", // Υπενθύμιση για το μοντέλο
+  }; // Τέλος του αποτελέσματος
 } // Τέλος της saveBookingDetails
 
 const TOOLS = { getAvailableSlots, createBooking, saveBookingDetails }; // Η ΜΟΝΗ λίστα συναρτήσεων που μπορούν να τρέξουν
