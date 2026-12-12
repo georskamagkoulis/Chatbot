@@ -49,8 +49,34 @@ function simplify(text) { // Πεζά, χωρίς τόνους, ς → σ, χω�
   return String(text ?? "").toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/ς/g, "σ").trim(); // «Να κλείσω» → «να κλεισω»
 } // Τέλος της simplify
 
-export function buildOptions(events, booking, reply = "") { // events: [{ name, args, result }] του τρέχοντος γύρου· booking: η μνήμη· reply: η τελική απάντηση
+const BOOKING_WORDS = /(ραντεβου|κρατηση|κλεισω|κλεισε|κλεισετε|κλεισουμε|rantevou|rantevu|kratisi|kleisw|kleiso|kleise)/; // Ο πελάτης θέλει να κλείσει ραντεβού (όχι «κλειστά»)
+
+export function serviceOptions(business) { // Ένα κουμπί ανά υπηρεσία: «Κούρεμα · 12€» → στέλνει «Κούρεμα»
+  return business.services.map((s) => ({ label: `${s.name} · ${s.price}€`, value: s.name })); // Από το business.json
+} // Τέλος της serviceOptions
+
+function mentionsService(text, business) { // Ανέφερε ο πελάτης κάποια υπηρεσία (όνομα ή alias) σε αυτό το μήνυμα;
+  const said = ` ${simplify(text).replace(/[^\p{L}\p{N}+ ]+/gu, " ")} `; // Καθαρό κείμενο με κενά στις άκρες, για σύγκριση ολόκληρων λέξεων
+  return business.services.some((s) => [s.name, ...(s.aliases ?? [])].some((name) => said.includes(` ${simplify(name)} `))); // Π.χ. « κουρεμα »
+} // Τέλος της mentionsService
+
+function needsService(booking, reply, context) { // Λείπει η υπηρεσία και τη χρειαζόμαστε τώρα;
+  if (!context.business || booking.service) return false; // Χωρίς στοιχεία επιχείρησης ή με γνωστή υπηρεσία: όχι
+  if (mentionsService(context.userText ?? "", context.business)) return false; // Μόλις την είπε (ίσως το μοντέλο δεν πρόλαβε να τη σημειώσει)
+  const asksService = simplify(reply).includes("υπηρεσι"); // Το bot ρωτά «ποια υπηρεσία»
+  const wantsBooking = BOOKING_WORDS.test(simplify(context.userText ?? "")); // Ο πελάτης ζήτησε ραντεβού
+  return asksService || wantsBooking; // Σε κάθε περίπτωση, τα κουμπιά βοηθούν να διαλέξει
+} // Τέλος της needsService
+
+export function buildOptions(events, booking, reply = "", context = {}) { // events: [{ name, args, result }] του γύρου· booking: η μνήμη· reply: η απάντηση· context: { business, userText }
   if (events.some((e) => e.name === "createBooking" && e.result.ok)) return []; // Η κράτηση έγινε: κανένα κουμπί
+  const timeOrConfirm = buildTimeOrConfirmOptions(events, booking, reply); // Ώρες ή επιβεβαίωση, αν ταιριάζουν
+  if (timeOrConfirm.length > 0) return timeOrConfirm; // Αυτά έχουν προτεραιότητα
+  if (events.some((e) => e.name === "getAvailableSlots" && !e.result.error && !e.result.requested)) return []; // Η απάντηση είναι η λίστα ωρών: ο πελάτης διαλέγει ώρα, όχι υπηρεσία
+  return needsService(booking, reply, context) ? serviceOptions(context.business) : []; // Αλλιώς, αν λείπει η υπηρεσία, κουμπιά υπηρεσιών
+} // Τέλος της buildOptions
+
+function buildTimeOrConfirmOptions(events, booking, reply) { // Κουμπιά ωρών (κλεισμένη ώρα) ή επιβεβαίωσης
 
   for (let i = events.length - 1; i >= 0; i--) { // Από το τελευταίο tool προς τα πίσω: μετράει η πιο πρόσφατη κατάσταση
     const { name, args, result } = events[i]; // Το tool call
@@ -67,4 +93,4 @@ export function buildOptions(events, booking, reply = "") { // events: [{ name, 
     } // Τέλος του ελέγχου
   } // Τέλος του βρόχου
   return isConfirmationQuestion(reply) ? CONFIRM_OPTIONS : []; // Επιβεβαίωση χωρίς νέο έλεγχο σε αυτόν τον γύρο (π.χ. μετά από «Στις 19:30»)
-} // Τέλος της buildOptions
+} // Τέλος της buildTimeOrConfirmOptions

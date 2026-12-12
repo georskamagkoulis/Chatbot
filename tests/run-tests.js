@@ -154,6 +154,16 @@ function codeChecks() { // Επιστρέφει λίστα { name, pass }
   check("Ελεύθερη ώρα αλλά λείπει το όνομα → κανένα κουμπί", buildOptions([slotsEvent({ time: "19:30", status: "ελεύθερη" })], { ...ready, name: null }).length === 0); // Το μοντέλο θα ρωτήσει το όνομα
   check("Επιτυχής κράτηση → κανένα κουμπί", buildOptions([slotsEvent({ time: "19:30", status: "ελεύθερη" }), { name: "createBooking", args: {}, result: { ok: true } }], ready).length === 0); // Τέλος
   check("Χωρίς tools (π.χ. ερώτηση τιμής) → κανένα κουμπί", buildOptions([], ready).length === 0); // Τίποτα
+  const ctx = (userText) => ({ business, userText }); // Βοηθός: context με το μήνυμα του πελάτη
+  const serviceLabels = business.services.map((s) => `${s.name} · ${s.price}€`).join(","); // Π.χ. "Κούρεμα · 12€,Γένια · 8€,..."
+  check("«Θέλω ραντεβού» χωρίς υπηρεσία → κουμπιά υπηρεσιών με τιμή", labels(buildOptions([], emptyBooking(), "Ποια υπηρεσία θα θέλατε;", ctx("Θέλω ραντεβού"))) === serviceLabels); // Κουμπιά
+  check("Το κουμπί υπηρεσίας στέλνει το επίσημο όνομα", buildOptions([], emptyBooking(), "Ποια υπηρεσία θα θέλατε;", ctx("Θέλω ραντεβού"))[0].value === business.services[0].name); // Π.χ. "Κούρεμα"
+  check("«Θέλω ραντεβού για κούρεμα» → χωρίς κουμπιά υπηρεσιών", buildOptions([], emptyBooking(), "Ποιο είναι το όνομά σας;", ctx("Θέλω ραντεβού για κούρεμα")).length === 0); // Την είπε
+  check("Γνωστή υπηρεσία στη μνήμη → χωρίς κουμπιά υπηρεσιών", buildOptions([], { ...emptyBooking(), service: "Γένια" }, "Ποια μέρα;", ctx("θέλω ραντεβού")).length === 0); // Την ξέρουμε
+  check("«Είστε κλειστά την Κυριακή;» → χωρίς κουμπιά", buildOptions([], emptyBooking(), "Την Κυριακή είμαστε κλειστά.", ctx("Είστε κλειστά την Κυριακή;")).length === 0); // Το «κλειστά» δεν είναι ραντεβού
+  const list = runTool("getAvailableSlots", { date: openDate }); // Ζητά ελεύθερες ώρες χωρίς συγκεκριμένη ώρα
+  check("Ελεύθερες ώρες → έτοιμη απάντηση σε 2 στήλες", list.replyToCustomer?.includes(`${onDateLabel(openDate)}:\n${list.slotsTable}\n`)); // Από τον κώδικα
+  check("Λίστα ωρών → χωρίς κουμπιά υπηρεσιών από κάτω", buildOptions([{ name: "getAvailableSlots", args: { date: openDate }, result: list }], emptyBooking(), list.replyToCustomer, ctx("θέλω ραντεβού, τι ώρες έχετε;")).length === 0); // Διαλέγει ώρα
   const question = "Η ώρα είναι ελεύθερη. Να κλείσω Κούρεμα για Τετάρτη 16/12 στις 19:00, στο όνομα Λεξ;"; // Επιβεβαίωση με πρόταση πριν
   check("Αναγνωρίζεται η ερώτηση επιβεβαίωσης (και με πρόταση πριν)", isConfirmationQuestion(question) && !isConfirmationQuestion("Ποια ώρα σας βολεύει;")); // Ναι / όχι
   check("Επιβεβαίωση χωρίς saveBookingDetails → πάλι «Ναι, κλείσε το» / «Άλλη ώρα»", labels(buildOptions([slotsEvent({ time: "19:00", status: "ελεύθερη" })], emptyBooking(), question)) === labels(CONFIRM_OPTIONS)); // Από το πρότυπο

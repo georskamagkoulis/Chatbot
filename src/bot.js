@@ -88,7 +88,7 @@ async function runConversationLoop(session, business, text, dateHints) { // Ο �
       const answer = (reply.content ?? "").trim(); // Το κείμενο
       session.messages.push({ role: "assistant", content: answer }); // Στο ιστορικό
       if (!answer) return result(ERROR_REPLY); // Αν ήρθε κενό, κάτι πήγε στραβά
-      return result(answer, buildOptions(events, session.booking, answer)); // Η απάντηση και τα κουμπιά που προκύπτουν από τα tools
+      return result(answer, buildOptions(events, session.booking, answer, { business, userText: text })); // Η απάντηση και τα κουμπιά που προκύπτουν από τα tools
     } // Τέλος του ελέγχου
 
     session.messages.push({ role: "assistant", content: reply.content ?? null, tool_calls: toolCalls }); // Το αίτημα του μοντέλου. content: null, ποτέ undefined
@@ -104,7 +104,7 @@ async function runConversationLoop(session, business, text, dateHints) { // Ο �
 
     if (fixedReply !== null) { // Ο κώδικας έχει ήδη την ακριβή απάντηση: δεν τη δίνουμε στο μοντέλο να την ξαναγράψει
       session.messages.push({ role: "assistant", content: fixedReply }); // Στο ιστορικό, ώστε το μοντέλο να ξέρει τι είδε ο πελάτης
-      return result(fixedReply, buildOptions(events, session.booking)); // Ο γύρος τελειώνει εδώ, με κουμπιά για τις κοντινές ελεύθερες ώρες
+      return result(fixedReply, buildOptions(events, session.booking, fixedReply, { business, userText: text })); // Ο γύρος τελειώνει εδώ, με κουμπιά για τις κοντινές ελεύθερες ώρες
     } // Τέλος του ελέγχου
   } // Τέλος του βρόχου των βημάτων
 

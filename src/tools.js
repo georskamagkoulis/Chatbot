@@ -217,6 +217,11 @@ function takenReply(slots) { // Το έτοιμο μήνυμα για τον π�
   return `${TAKEN_MESSAGE}\n${twoColumns(slots)}`; // Το φτιάχνει ο κώδικας, ώστε να βγαίνει πάντα ίδιο
 } // Τέλος της takenReply
 
+function slotsReply(date, slots) { // Το έτοιμο μήνυμα όταν ο πελάτης ζητά τις ελεύθερες ώρες μιας μέρας
+  if (slots.length === 0) return `Δεν υπάρχουν ελεύθερες ώρες ${onDateLabel(date)}. Θέλετε να δούμε άλλη μέρα;`; // Γεμάτη μέρα
+  return `Ελεύθερες ώρες ${onDateLabel(date)}:\n${twoColumns(slots)}\nΠοια ώρα σας βολεύει;`; // Π.χ. «Ελεύθερες ώρες την Τετάρτη 16/12:» και οι ώρες σε 2 στήλες
+} // Τέλος της slotsReply
+
 export function twoColumns(slots) { // Οι ώρες σε 2 στήλες, έτοιμες για τον πελάτη: "10:00   10:30\n11:00   11:30"
   const rows = []; // Οι γραμμές
   for (let i = 0; i < slots.length; i += 2) { // Δύο ώρες ανά γραμμή
@@ -243,6 +248,7 @@ function getAvailableSlots({ date, time }, context) { // Οι ελεύθερες
   const result = { date, day: dayName(date), dateLabel: dateLabel(date), slots, slotsTable: twoColumns(slots) }; // Η μέρα, η ετικέτα για τον πελάτη, οι ώρες, και οι ίδιες σε 2 στήλες
   if (time !== undefined && time !== null && String(time).trim() !== "") result.requested = requestedStatus(time, slots, business); // Μόνο αν δόθηκε ώρα
   if (result.requested?.status === "κλεισμένη") result.replyToCustomer = takenReply(slots); // Έτοιμη απάντηση για τον πελάτη
+  if (!result.requested) result.replyToCustomer = slotsReply(date, slots); // Ζήτησε ελεύθερες ώρες: η λίστα σε 2 στήλες, από τον κώδικα
   return result; // Το αποτέλεσμα
 } // Τέλος της getAvailableSlots
 
