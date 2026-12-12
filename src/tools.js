@@ -94,7 +94,7 @@ export function upcomingDays(business, count = 14) { // Έτοιμο ημερο�
     const date = addDays(today, i); // Η ημερομηνία
     const day = dayName(date); // Η μέρα της εβδομάδας
     const [, m, d] = date.split("-"); // Μήνας και ημέρα για την ανθρώπινη μορφή
-    const label = i === 0 ? "σήμερα" : i === 1 ? "αύριο" : null; // Ετικέτα για «σήμερα» και «αύριο»
+    const label = ["σήμερα", "αύριο", "μεθαύριο", "παραμεθαύριο"][i] ?? null; // Ετικέτα για τις 4 πρώτες μέρες, ώστε το μοντέλο να μη μετράει μόνο του
     const status = business.hours.closedDays.includes(day) ? "ΚΛΕΙΣΤΑ" : "ανοιχτά"; // Ανοιχτά ή κλειστά
     lines.push(`- ${day} ${d}/${m} = ${date}${label ? ` (${label})` : ""}, ${status}`); // Π.χ. "- Τρίτη 15/12 = 2026-12-15, ανοιχτά"
   } // Τέλος του βρόχου
