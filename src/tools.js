@@ -1,7 +1,8 @@
 // tools.js — τα εργαλεία (tools) που μπορεί να καλέσει το μοντέλο, μαζί με όλους τους ελέγχους στον κώδικα
 
-import fs from "node:fs"; // Για ανάγνωση και εγγραφή των αρχείων JSON
+import fs from "node:fs"; // Για ανάγνωση του business.json
 import { config } from "./config.js"; // Διαδρομές αρχείων και ζώνη ώρας
+import * as db from "./db.js"; // Οι κρατήσεις στη βάση SQLite
 
 export const DAY_NAMES = ["Κυριακή", "Δευτέρα", "Τρίτη", "Τετάρτη", "Πέμπτη", "Παρασκευή", "Σάββατο"]; // Με τη σειρά του getUTCDay() (0 = Κυριακή)
 
@@ -158,15 +159,6 @@ export function loadBusiness() { // Διαβάζει το business.json κάθε
   return JSON.parse(fs.readFileSync(config.businessFile, "utf8")); // Κείμενο → αντικείμενο
 } // Τέλος της loadBusiness
 
-function loadBookings() { // Διαβάζει τις κρατήσεις: { "YYYY-MM-DD": [ { time, name, service } ] }
-  if (!fs.existsSync(config.bookingsFile)) return {}; // Αν δεν υπάρχει το αρχείο, καμία κράτηση
-  return JSON.parse(fs.readFileSync(config.bookingsFile, "utf8")); // Κείμενο → αντικείμενο
-} // Τέλος της loadBookings
-
-function saveBookings(bookings) { // Γράφει όλες τις κρατήσεις στο αρχείο
-  fs.writeFileSync(config.bookingsFile, JSON.stringify(bookings, null, 2) + "\n", "utf8"); // Ωραία μορφοποιημένο JSON
-} // Τέλος της saveBookings
-
 // ---------- Κοινοί έλεγχοι ----------
 
 function checkDate(date, business, context) { // Έγκυρη, ίδια μέρα με αυτή που είπε ο πελάτης, όχι παρελθόν, όχι κλειστή· επιστρέφει αντικείμενο σφάλματος ή null
@@ -203,8 +195,8 @@ function findService(service, business) { // Βρίσκει την υπηρεσ�
   ) ?? null; // Η υπηρεσία ή null
 } // Τέλος της findService
 
-function freeSlots(date, business, bookings) { // Οι ελεύθερες ώρες μιας μέρας (χωρίς τις πιασμένες και όσες πέρασαν σήμερα)
-  const taken = (bookings[date] ?? []).map((b) => b.time); // Οι πιασμένες ώρες
+function freeSlots(date, business) { // Οι ελεύθερες ώρες μιας μέρας (χωρίς τις πιασμένες και όσες πέρασαν σήμερα)
+  const taken = db.getBookedTimes(date); // Οι πιασμένες ώρες, φρέσκες από τη βάση
   const now = nowParts(); // Η τρέχουσα στιγμή
   return slotTimes(business) // Όλες οι ώρες του ωραρίου
     .filter((time) => !taken.includes(time)) // Χωρίς τις πιασμένες
@@ -244,7 +236,7 @@ function getAvailableSlots({ date, time }, context) { // Οι ελεύθερες
   const business = loadBusiness(); // Φρέσκα στοιχεία επιχείρησης
   const dateError = checkDate(date, business, context); // Έλεγχος ημερομηνίας
   if (dateError) return dateError; // Σφάλμα ως αποτέλεσμα (με έτοιμο customerText, αν αφορά τον πελάτη)
-  const slots = freeSlots(date, business, loadBookings()); // Οι ελεύθερες ώρες, με φρέσκα δεδομένα
+  const slots = freeSlots(date, business); // Οι ελεύθερες ώρες, με φρέσκα δεδομένα
   const result = { date, day: dayName(date), dateLabel: dateLabel(date), slots, slotsTable: twoColumns(slots) }; // Η μέρα, η ετικέτα για τον πελάτη, οι ώρες, και οι ίδιες σε 2 στήλες
   if (time !== undefined && time !== null && String(time).trim() !== "") result.requested = requestedStatus(time, slots, business); // Μόνο αν δόθηκε ώρα
   if (result.requested?.status === "κλεισμένη") result.replyToCustomer = takenReply(slots); // Έτοιμη απάντηση για τον πελάτη
@@ -271,18 +263,15 @@ function createBooking({ name, service, date, time }, context) { // Ελέγχε
   const now = nowParts(); // Η τρέχουσα στιγμή
   if (date === now.date && minutes <= now.minutes) return { error: `Η ώρα ${timeText} σήμερα έχει ήδη περάσει.` }; // Παρελθόν μέσα στη σημερινή μέρα
 
-  // Έλεγχος διαθεσιμότητας ΚΑΙ εγγραφή, το ένα αμέσως μετά το άλλο, με φρέσκα δεδομένα από τον δίσκο.
-  // Ανάμεσά τους δεν υπάρχει await, οπότε κανένα άλλο αίτημα του ίδιου προγράμματος δεν μπορεί να «χωθεί» στη μέση.
-  const bookings = loadBookings(); // Ξαναδιαβάζει το αρχείο τώρα
-  const dayBookings = bookings[date] ?? []; // Οι κρατήσεις της μέρας
-  if (dayBookings.some((b) => b.time === timeText)) { // Πιασμένη: ΔΕΝ κλείνουμε άλλη ώρα, δίνουμε τις ελεύθερες για να διαλέξει ο πελάτης
-    const slots = freeSlots(date, business, bookings); // Οι ελεύθερες ώρες της ίδιας μέρας
+  // Καμία προηγούμενη ανάγνωση «είναι ελεύθερη;»: δοκιμάζουμε απευθείας την εγγραφή και η βάση αρνείται αν η ώρα έχει ενεργή κράτηση
+  // (ευρετήριο uniq_active_slot). Έτσι η διαθεσιμότητα ελέγχεται ΠΑΝΤΑ τη στιγμή της εγγραφής, ακόμα και αν γράφουν δύο προγράμματα μαζί.
+  const booking = { time: timeText, name: name.trim(), service: found.name }; // Η νέα κράτηση
+  const saved = db.createBooking({ date, ...booking, sessionId: context?.sessionId ?? null }); // INSERT
+  if (saved.taken) { // Πιασμένη: ΔΕΝ κλείνουμε άλλη ώρα, δίνουμε τις ελεύθερες για να διαλέξει ο πελάτης
+    const slots = freeSlots(date, business); // Οι ελεύθερες ώρες της ίδιας μέρας
     return { error: "Η ώρα είναι ήδη κλεισμένη", availableSlots: slots, slotsTable: twoColumns(slots), replyToCustomer: takenReply(slots) }; // Το σφάλμα, οι εναλλακτικές και η έτοιμη απάντηση
   } // Τέλος του ελέγχου
-  const booking = { time: timeText, name: name.trim(), service: found.name }; // Η νέα κράτηση
-  bookings[date] = [...dayBookings, booking].sort((a, b) => a.time.localeCompare(b.time)); // Την προσθέτει, ταξινομημένη κατά ώρα
-  saveBookings(bookings); // Τη γράφει αμέσως
-  return { ok: true, booking: { date, ...booking }, dateLabel: dateLabel(date) }; // Επιτυχία, με την ετικέτα της ημερομηνίας για τον πελάτη
+  return { ok: true, booking: { id: saved.id, date, ...booking }, dateLabel: dateLabel(date) }; // Επιτυχία, με τον αριθμό κράτησης και την ετικέτα για τον πελάτη
 } // Τέλος της createBooking
 
 function saveBookingDetails(args, context) { // Δεν γράφει τίποτα στον δίσκο: το bot.js περνάει τα στοιχεία στη μνήμη της συζήτησης

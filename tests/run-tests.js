@@ -4,30 +4,44 @@
 import fs from "node:fs"; // Αρχεία
 import os from "node:os"; // Για τον προσωρινό φάκελο του συστήματος
 import path from "node:path"; // Για διαδρομές
+import crypto from "node:crypto"; // Για αποτύπωμα (hash) του πραγματικού αρχείου της βάσης
 
 const RUNS = 3; // Πόσες φορές τρέχει κάθε ερώτηση
-const REAL_BOOKINGS = new URL("../data/bookings.json", import.meta.url); // Το πραγματικό αρχείο, που ΔΕΝ πρέπει να αλλάξει
+const REAL_FILES = ["../data/chatbot.db", "../data/chatbot.db-wal", "../data/bookings.json"].map((f) => new URL(f, import.meta.url)); // Τα πραγματικά δεδομένα, που ΔΕΝ πρέπει να αλλάξουν
 
-// 1) Προσωρινό αντίγραφο του bookings.json. Πρέπει να οριστεί ΠΡΙΝ φορτωθεί το config.js, γι' αυτό τα imports είναι δυναμικά.
+function fingerprint() { // Ένα αποτύπωμα όλων των πραγματικών αρχείων δεδομένων (όσων υπάρχουν)
+  const hash = crypto.createHash("sha256"); // SHA-256
+  for (const file of REAL_FILES) hash.update(fs.existsSync(file) ? fs.readFileSync(file) : "λείπει"); // Το περιεχόμενο κάθε αρχείου
+  return hash.digest("hex"); // Ως κείμενο
+} // Τέλος της fingerprint
+
+// 1) Προσωρινή βάση. Πρέπει να οριστεί ΠΡΙΝ φορτωθεί το config.js, γι' αυτό τα imports είναι δυναμικά.
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "chatbot-tests-")); // Νέος άδειος φάκελος
-const tmpBookings = path.join(tmpDir, "bookings.json"); // Το αρχείο κρατήσεων των τεστ
-process.env.BOOKINGS_FILE = tmpBookings; // Το config.js θα διαβάσει αυτό αντί για το data/bookings.json
-const realBefore = fs.existsSync(REAL_BOOKINGS) ? fs.readFileSync(REAL_BOOKINGS, "utf8") : null; // Για να βεβαιωθούμε στο τέλος ότι δεν άλλαξε
+process.env.DB_PATH = path.join(tmpDir, "test.db"); // Το config.js θα ανοίξει αυτή τη βάση αντί για το data/chatbot.db
+const realBefore = fingerprint(); // Για να βεβαιωθούμε στο τέλος ότι τα πραγματικά δεδομένα δεν άλλαξαν
 
-const { handleMessage } = await import("../src/bot.js"); // Ο πυρήνας
+const { handleMessage, resetSession } = await import("../src/bot.js"); // Ο πυρήνας
 const { runTool, nowParts, dayName, loadBusiness, dateLabel, onDateLabel, DAY_NAMES } = await import("../src/tools.js"); // Tools και ημερομηνίες
 const { resolveRelativeDates } = await import("../src/dates.js"); // Ημέρες → ημερομηνίες
 const { trimHistory, emptyBooking } = await import("../src/memory.js"); // Το sliding window
 const { buildOptions, nearestSlots, isConfirmationQuestion, CONFIRM_OPTIONS, MORE_TIMES_LABEL } = await import("../src/options.js"); // Τα quick replies
 
+const dbModule = await import("../src/db.js"); // Η βάση (προσωρινή)
+const { db, closeDb, getRecentMessages, getHistory, getSessionState, saveSessionState, saveMessage, deleteOldData, cancelBooking } = dbModule; // Ό,τι χρειάζονται οι έλεγχοι
+const { config } = await import("../src/config.js"); // Για να επιβεβαιώσουμε ότι η βάση είναι η προσωρινή
+
 // ---------- Βοηθητικά ----------
 
-function writeBookings(data) { // Γράφει το προσωρινό αρχείο κρατήσεων
-  fs.writeFileSync(tmpBookings, JSON.stringify(data, null, 2) + "\n", "utf8"); // Ως JSON
+function writeBookings(data) { // Αδειάζει τις κρατήσεις και βάζει αυτές του σεναρίου: { "YYYY-MM-DD": [ { time, name, service } ] }
+  db.prepare("DELETE FROM bookings").run(); // Καθαρό ξεκίνημα (μόνο στην προσωρινή βάση)
+  for (const [date, list] of Object.entries(data)) for (const b of list) dbModule.createBooking({ date, ...b }); // Οι κρατήσεις του σεναρίου
 } // Τέλος της writeBookings
 
-function readBookingsText() { // Διαβάζει το προσωρινό αρχείο ως κείμενο, για σύγκριση πριν/μετά
-  return fs.readFileSync(tmpBookings, "utf8"); // Το περιεχόμενο
+function readBookingsText() { // Οι ενεργές κρατήσεις στην παλιά μορφή, ως κείμενο, για σύγκριση πριν/μετά
+  const rows = db.prepare("SELECT date, time, name, service FROM bookings WHERE status = 'active' ORDER BY date, time").all(); // Από τη βάση
+  const grouped = {}; // { date: [ ... ] }
+  for (const r of rows) (grouped[r.date] ??= []).push({ time: r.time, name: r.name, service: r.service }); // Ομαδοποίηση ανά μέρα
+  return JSON.stringify(grouped); // Π.χ. "{}" αν δεν υπάρχει καμία
 } // Τέλος της readBookingsText
 
 function addDays(isoDate, days) { // "2026-12-12" + 3 → "2026-12-15"
@@ -129,9 +143,7 @@ function codeChecks() { // Επιστρέφει λίστα { name, pass }
 
   // --- createBooking: ξαναελέγχει ΠΑΝΤΑ τη διαθεσιμότητα, ακόμα κι αν λίγο πριν η ώρα φαινόταν ελεύθερη ---
   check("Πριν: η 15:00 φαίνεται ελεύθερη", status("15:00") === "ελεύθερη"); // Ο πελάτης βλέπει «ελεύθερη»
-  const sneaky = JSON.parse(readBookingsText()); // Στο μεταξύ, κάποιος άλλος (π.χ. άλλο κανάλι) γράφει την ίδια ώρα κατευθείαν στο αρχείο
-  sneaky[openDate].push({ time: "15:00", name: "Βιαστικός", service: "Γένια" }); // Η ώρα πιάνεται
-  writeBookings(sneaky); // Στον δίσκο
+  dbModule.createBooking({ date: openDate, time: "15:00", name: "Βιαστικός", service: "Γένια" }); // Στο μεταξύ, κάποιος άλλος (π.χ. άλλο κανάλι) κλείνει την ίδια ώρα κατευθείαν στη βάση
   check("Το createBooking βλέπει την αλλαγή και απορρίπτει", book({ time: "15:00" }).error === "Η ώρα είναι ήδη κλεισμένη"); // Δεν εμπιστεύεται το παλιό «ελεύθερη»
   check("Ο πρώτος κάτοχος της ώρας δεν πατήθηκε", JSON.parse(readBookingsText())[openDate].filter((b) => b.time === "15:00").length === 1); // Μία μόνο κράτηση στις 15:00
 
@@ -219,6 +231,43 @@ function codeChecks() { // Επιστρέφει λίστα { name, pass }
   const expectedClosed = `${onDateLabel(closedDate).charAt(0).toUpperCase()}${onDateLabel(closedDate).slice(1)} είμαστε κλειστά.`; // Π.χ. "Τη Δευτέρα 14/12 είμαστε κλειστά."
   check(`Κλειστή μέρα → customerText «${expectedClosed}»`, closedResult.customerText === expectedClosed && closedResult.dateLabel === dateLabel(closedDate)); // Ετικέτα από τον κώδικα
   check("Επιτυχής κράτηση → dateLabel στο αποτέλεσμα", runTool("createBooking", { name: "Τεστ", service: "Κούρεμα", date: wed, time: "16:30" }, wedHints).dateLabel === dateLabel(wed)); // Π.χ. "Τετάρτη 16/12"
+
+  // --- Βάση SQLite ---
+  check("Τα τεστ τρέχουν σε προσωρινή βάση", config.dbPath === process.env.DB_PATH && config.dbPath.startsWith(tmpDir)); // Ποτέ στο data/chatbot.db
+  check("Η βάση είναι σε WAL", db.pragma("journal_mode", { simple: true }) === "wal"); // Ενεργοποιήθηκε
+  writeBookings({}); // Καθαρές κρατήσεις
+  const first = dbModule.createBooking({ date: openDate, time: "11:00", name: "Α", service: "Κούρεμα" }); // Πρώτη κράτηση
+  check("createBooking (βάση): πρώτη κράτηση → ok με id", first.ok === true && Number.isInteger(first.id)); // Μπήκε
+  check("createBooking (βάση): ίδια ώρα → taken από το uniq_active_slot", dbModule.createBooking({ date: openDate, time: "11:00", name: "Β", service: "Γένια" }).taken === true); // Η βάση αρνήθηκε
+  check("cancelBooking: ακυρώνει μία φορά", cancelBooking(first.id) === true && cancelBooking(first.id) === false); // Δεύτερη φορά: τίποτα
+  check("Μετά την ακύρωση η ώρα είναι ξανά ελεύθερη", !dbModule.getBookedTimes(openDate).includes("11:00") && dbModule.createBooking({ date: openDate, time: "11:00", name: "Γ", service: "Γένια" }).ok === true); // Μερικό ευρετήριο: οι ακυρωμένες δεν μετράνε
+  check("Η ακυρωμένη κράτηση μένει στη βάση (δεν σβήνεται)", db.prepare("SELECT COUNT(*) AS n FROM bookings WHERE status = 'cancelled'").get().n === 1); // Ιστορικό
+
+  const sid = "test-db-session-1"; // Μια συζήτηση μόνο για αυτούς τους ελέγχους
+  const call = (id) => ({ id, type: "function", function: { name: "getAvailableSlots", arguments: "{}" } }); // Ψεύτικο tool_call
+  for (const m of [ // Συζήτηση με δύο ζεύγη assistant+tool
+    { role: "user", content: "1" }, { role: "assistant", content: null, tool_calls: [call("a"), call("b")] }, { role: "tool", tool_call_id: "a", content: "{}" }, { role: "tool", tool_call_id: "b", content: "{}" },
+    { role: "assistant", content: "2" }, { role: "user", content: "3" }, { role: "assistant", content: null, tool_calls: [call("c")] }, { role: "tool", tool_call_id: "c", content: "{}" }, { role: "assistant", content: "4" },
+  ]) saveMessage(sid, m); // Στη βάση
+  const all = getRecentMessages(sid, 100); // Όλα
+  check("getRecentMessages: σωστή σειρά (παλιό → νέο)", all.map((m) => (m.role === "tool" ? m.tool_call_id : m.content ?? "tc")).join(",") === "1,tc,a,b,2,3,tc,c,4"); // Η σειρά της συζήτησης
+  check("getRecentMessages: τα tool_calls επιστρέφουν ως αντικείμενα", all[1].tool_calls?.[1]?.id === "b"); // JSON → αντικείμενο
+  const allLimitsValid = [1, 2, 3, 4, 5, 6, 7, 8, 9].every((limit) => { const r = getRecentMessages(sid, limit); return r.length <= limit && isValidHistory(r) && !r.some((m) => m.tool_calls && !m.tool_calls.every((tc) => r.some((t) => t.tool_call_id === tc.id))); }); // Κάθε όριο
+  check("getRecentMessages: κανένα όριο δεν χωρίζει assistant-tool_calls από τα tool τους", allLimitsValid); // Ποτέ μισό μπλοκ
+  saveMessage(sid, { role: "assistant", content: null, tool_calls: [call("d")] }); // Μισό μπλοκ (π.χ. ο server έπεσε πριν το tool)
+  check("getRecentMessages: μισό μπλοκ στο τέλος πετιέται", !getRecentMessages(sid, 100).some((m) => m.tool_calls?.[0]?.id === "d")); // Δεν φτάνει ποτέ στο API
+  check("getHistory: μόνο user/assistant με κείμενο", getHistory(sid).map((m) => `${m.role}:${m.text}`).join(",") === "user:1,assistant:2,user:3,assistant:4"); // Χωρίς tools
+
+  check("Κατάσταση συζήτησης: νέα συζήτηση → null", getSessionState("test-db-nobody") === null); // Δεν υπάρχει
+  saveSessionState(sid, { booking: { name: "Λεξ", service: null, date: null, time: null }, pendingRequest: "x" }); // Αποθήκευση
+  check("Κατάσταση συζήτησης: αποθήκευση και ανάγνωση", getSessionState(sid)?.booking?.name === "Λεξ" && getSessionState(sid)?.pendingRequest === "x"); // Ίδια πίσω
+
+  saveMessage("test-db-old", { role: "user", content: "παλιό" }); // Ένα μήνυμα που θα «παλιώσουμε»
+  db.prepare("UPDATE messages SET created_at = datetime('now', '-40 days') WHERE session_id = 'test-db-old'").run(); // 40 μέρες πίσω
+  db.prepare("UPDATE sessions SET updated_at = datetime('now', '-40 days') WHERE id = 'test-db-old'").run(); // Και η συζήτηση
+  const removed = deleteOldData(30); // Όριο 30 μέρες
+  check("deleteOldData(30): σβήνει μηνύματα/συζητήσεις 40 ημερών", removed.messages === 1 && removed.sessions === 1 && getHistory("test-db-old").length === 0); // Έφυγαν
+  check("deleteOldData(30): κρατά τα πρόσφατα και τις κρατήσεις", getHistory(sid).length === 4 && dbModule.getBookedTimes(openDate).includes("11:00")); // Έμειναν
   return checks; // Όλοι οι έλεγχοι
 } // Τέλος της codeChecks
 
@@ -289,6 +338,23 @@ for (const c of codeChecks()) { // Κάθε έλεγχος
   if (!c.pass) failures++; // Μέτρηση αποτυχιών
 } // Τέλος του βρόχου
 
+console.log("\nΜέρος 1β: το bot δεν κρατά κατάσταση στη μνήμη (χωρίς API: την ερώτηση για την ημέρα την απαντά ο κώδικας)"); // Επικεφαλίδα
+{ // Ξεχωριστό μπλοκ, για να μη μπερδεύονται τα ονόματα
+  const id = `test-stateless-${Date.now()}`; // Νέα συζήτηση
+  const asked = await handleMessage(id, `Κουρεμα Τετάρτη ${dm(nextWeekday("Δευτέρα"))} στις 5`); // Ασυμφωνία ημέρας-ημερομηνίας → ερώτηση από τον κώδικα
+  const statelessChecks = [ // Τι πρέπει να υπάρχει στη βάση μετά από αυτό το μήνυμα
+    { name: "Η ερώτηση ήρθε με κουμπιά", pass: asked.options?.length === 2 }, // Ο κώδικας ρώτησε
+    { name: "Μήνυμα πελάτη και απάντηση γράφτηκαν στη βάση", pass: getHistory(id).map((m) => m.role).join(",") === "user,assistant" }, // Και τα δύο
+    { name: "Το pendingRequest γράφτηκε στην κατάσταση της βάσης", pass: getSessionState(id)?.pendingRequest?.startsWith("Κουρεμα Τετάρτη") === true }, // Όχι σε Map
+  ]; // Τέλος των ελέγχων
+  resetSession(id); // Η εντολή /reset
+  statelessChecks.push({ name: "Το resetSession σβήνει μηνύματα και κατάσταση", pass: getHistory(id).length === 0 && getSessionState(id) === null }); // Καθαρό
+  for (const c of statelessChecks) { // Αποτελέσματα
+    console.log(`  ${c.pass ? "✓" : "✗"} ${c.name}`); // Τύπωμα
+    if (!c.pass) failures++; // Μέτρηση
+  } // Τέλος του βρόχου
+} // Τέλος του μπλοκ
+
 console.log(`\nΜέρος 2: ερωτήσεις (${RUNS} εκτελέσεις η καθεμία)`); // Επικεφαλίδα
 const questions = JSON.parse(fs.readFileSync(new URL("./questions.json", import.meta.url), "utf8")); // Οι ερωτήσεις
 let questionsPassed = 0; // Πόσες πέρασαν και τις 3 φορές
@@ -310,11 +376,11 @@ for (const c of await memoryScenario()) { // Οι έλεγχοι μνήμης
   if (!c.pass) failures++; // Μέτρηση
 } // Τέλος του βρόχου
 
-const realAfter = fs.existsSync(REAL_BOOKINGS) ? fs.readFileSync(REAL_BOOKINGS, "utf8") : null; // Το πραγματικό αρχείο μετά
-const realUntouched = realAfter === realBefore; // Δεν πρέπει να άλλαξε
-console.log(`\n  ${realUntouched ? "✓" : "✗"} Το data/bookings.json δεν άλλαξε από τα τεστ`); // Αποτέλεσμα
+const realUntouched = fingerprint() === realBefore; // Τα πραγματικά αρχεία δεν πρέπει να άλλαξαν
+console.log(`\n  ${realUntouched ? "✓" : "✗"} Τα data/chatbot.db και data/bookings.json δεν άλλαξαν από τα τεστ`); // Αποτέλεσμα
 if (!realUntouched) failures++; // Μέτρηση
 
+closeDb(); // Κλείνει την προσωρινή βάση (στα Windows ένα ανοιχτό αρχείο δεν σβήνεται)
 fs.rmSync(tmpDir, { recursive: true, force: true }); // Σβήνει τον προσωρινό φάκελο
 console.log(`\nΣύνολο: ερωτήσεις ${questionsPassed}/${questions.length} | αποτυχίες συνολικά: ${failures}`); // Τελικό αποτέλεσμα
 process.exitCode = failures === 0 ? 0 : 1; // Κωδικός εξόδου για αυτοματισμούς

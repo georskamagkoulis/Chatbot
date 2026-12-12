@@ -4,3 +4,5 @@
 node_modules/
 # Κρατήσεις πελατών — δεδομένα, όχι κώδικας (δημιουργείται αυτόματα με την πρώτη κράτηση)
 data/bookings.json
+# Η βάση SQLite και τα αρχεία WAL της (chatbot.db, chatbot.db-wal, chatbot.db-shm) — δεδομένα πελατών, όχι κώδικας
+data/*.db*

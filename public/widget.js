@@ -262,13 +262,43 @@
     } // Τέλος του try/catch/finally
   } // Τέλος της talk
 
+  // ---------- 6β) Ιστορικό: η προηγούμενη συζήτηση, όταν ανοίγει το παράθυρο ----------
+
+  let historyRequested = false; // Ζητείται μόνο μία φορά ανά φόρτωση της σελίδας
+
+  async function fetchHistory() { // GET /history· επιστρέφει πίνακα { role, text } (κενό σε οποιοδήποτε πρόβλημα)
+    try { // Το ιστορικό είναι «καλό να υπάρχει»: αν αποτύχει, απλώς ξεκινάμε χωρίς αυτό
+      const url = `${API_BASE}/history?sessionId=${encodeURIComponent(SESSION_ID)}`; // Το sessionId κωδικοποιημένο για URL
+      const response = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) }); // Με όριο χρόνου
+      const data = await response.json().catch(() => ({})); // JSON ή κενό αντικείμενο
+      return response.ok && Array.isArray(data.messages) ? data.messages : []; // Μόνο σωστή απάντηση
+    } catch (error) { // Δίκτυο, timeout κ.λπ.
+      console.error("[widget] Ιστορικό:", error); // Μόνο για τον προγραμματιστή
+      return []; // Χωρίς ιστορικό
+    } // Τέλος του try/catch
+  } // Τέλος της fetchHistory
+
+  async function loadHistory() { // Δείχνει καλωσόρισμα και, από κάτω, τα μηνύματα της προηγούμενης επίσκεψης
+    historyRequested = true; // Όχι δεύτερη φορά
+    waiting = true; // Όσο φορτώνει, δεν στέλνεται μήνυμα (θα έμπαινε σε λάθος σειρά)
+    setWaiting(true); // «γράφει...» και απενεργοποιημένο κουμπί
+    const messages = await fetchHistory(); // Από τον server
+    addMessage(WELCOME, "bot"); // Πάντα πρώτο το καλωσόρισμα
+    for (const m of messages) { // Κάθε παλιό μήνυμα
+      if (typeof m?.text === "string" && (m.role === "user" || m.role === "assistant")) addMessage(m.text, m.role === "user" ? "user" : "bot"); // Με textContent, όπως όλα
+    } // Τέλος του βρόχου
+    waiting = false; // Ξανά διαθέσιμο
+    setWaiting(false); // Κρύβει το «γράφει...»
+    input.focus(); // Έτοιμο για γράψιμο
+  } // Τέλος της loadHistory
+
   // ---------- 7) Άνοιγμα, κλείσιμο, πληκτρολόγιο ----------
 
   function open() { // Ανοίγει το παράθυρο
     panel.hidden = false; // Το δείχνει
     launcher.setAttribute("aria-expanded", "true"); // Για αναγνώστες οθόνης
     launcher.setAttribute("aria-label", "Κλείσιμο συνομιλίας"); // Το κουμπί τώρα κλείνει
-    if (log.childElementCount === 0) addMessage(WELCOME, "bot"); // Το καλωσόρισμα μόνο την πρώτη φορά
+    if (!historyRequested) loadHistory(); // Την πρώτη φορά: καλωσόρισμα και η προηγούμενη συζήτηση από τον server
     input.focus(); // Έτοιμο για γράψιμο
   } // Τέλος της open
 

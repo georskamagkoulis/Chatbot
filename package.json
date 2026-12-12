@@ -9,9 +9,11 @@
   "scripts": {
     "start": "node --env-file=.env src/cli.js",
     "server": "node --env-file=.env src/server.js",
-    "test": "node --env-file=.env tests/run-tests.js"
+    "test": "node --env-file=.env tests/run-tests.js",
+    "import-bookings": "node --env-file=.env scripts/import-bookings.js"
   },
   "dependencies": {
+    "better-sqlite3": "^13.2.0",
     "cors": "^2.8.6",
     "express": "^5.3.0"
   }

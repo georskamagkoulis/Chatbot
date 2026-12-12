@@ -5,7 +5,7 @@ import { stdin as input, stdout as output } from "node:process"; // Είσοδο
 import { config } from "./config.js"; // Για να τυπώσουμε τις ρυθμίσεις στην αρχή
 import { handleMessage, resetSession, getDebugInfo } from "./bot.js"; // Ο πυρήνας
 
-const USER_ID = "cli"; // Στο terminal υπάρχει ένας μόνο χρήστης
+const USER_ID = "cli-terminal"; // Στο terminal υπάρχει ένας μόνο χρήστης (8+ χαρακτήρες, όπως και στο web). Η συζήτηση μένει στη βάση και συνεχίζει στην επόμενη εκτέλεση· /reset για νέα
 
 async function main() { // Ο βρόχος της συζήτησης
   const rl = readline.createInterface({ input, output }); // Η διεπαφή του terminal

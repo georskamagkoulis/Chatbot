@@ -2,6 +2,8 @@
 
 // Το .env το φορτώνει ήδη το Node με την επιλογή --env-file=.env, οπότε εδώ απλώς διαβάζουμε το process.env.
 
+import { fileURLToPath } from "node:url"; // URL αρχείου → διαδρομή δίσκου (το better-sqlite3 θέλει διαδρομή)
+
 const REQUIRED = ["API_KEY", "BASE_URL", "MODEL"]; // Οι μεταβλητές χωρίς τις οποίες δεν γίνεται να ξεκινήσουμε
 
 function readText(name) { // Διαβάζει μια μεταβλητή ως κείμενο, χωρίς κενά στις άκρες ("" αν λείπει)
@@ -49,6 +51,11 @@ try { // Ελέγχει ότι η ζώνη ώρας υπάρχει
 const port = readNumber("PORT", 3000); // Η θύρα του web server
 if (!Number.isInteger(port) || port < 1 || port > 65535) fail("Το PORT στο .env πρέπει να είναι ακέραιος από 1 έως 65535"); // Τα όρια των θυρών
 
+const retentionDays = readNumber("RETENTION_DAYS", 30); // Πόσες μέρες κρατάμε τα μηνύματα των συζητήσεων
+if (!Number.isInteger(retentionDays) || retentionDays < 1) fail("Το RETENTION_DAYS στο .env πρέπει να είναι θετικός ακέραιος"); // Π.χ. 0 θα έσβηνε τα πάντα
+
+const dbPath = readText("DB_PATH") || fileURLToPath(new URL("../data/chatbot.db", import.meta.url)); // Το αρχείο της βάσης (σχετική διαδρομή = από τον φάκελο που τρέχεις)
+
 const allowedOrigins = readText("ALLOWED_ORIGINS") // Π.χ. "http://localhost:5173, https://mysite.gr"
   .split(",") // Σπάει στα κόμματα
   .map((origin) => origin.trim()) // Βγάζει τα κενά γύρω από κάθε διεύθυνση
@@ -65,5 +72,6 @@ export const config = { // Όλες οι ρυθμίσεις σε ένα σημε
   temperature, // Η θερμοκρασία
   timezone, // Η ζώνη ώρας
   businessFile: new URL("../data/business.json", import.meta.url), // Τα στοιχεία της επιχείρησης
-  bookingsFile: readText("BOOKINGS_FILE") || new URL("../data/bookings.json", import.meta.url), // Οι κρατήσεις. Το BOOKINGS_FILE το χρησιμοποιούν μόνο τα τεστ, για να δουλεύουν σε αντίγραφο
+  dbPath, // Η βάση SQLite (κρατήσεις, μηνύματα, συζητήσεις). Τα τεστ βάζουν εδώ προσωρινό αρχείο
+  retentionDays, // Μετά από τόσες μέρες τα μηνύματα σβήνονται
 }; // Τέλος των ρυθμίσεων
