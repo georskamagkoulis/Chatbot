@@ -4,6 +4,7 @@ import { config } from "./config.js"; // Οι ρυθμίσεις (κλειδί, 
 
 const TIMEOUT_MS = 30_000; // Μετά από 30 δευτερόλεπτα χωρίς απάντηση, εγκαταλείπουμε
 const RETRY_WAIT_MS = 1_500; // Πόσο περιμένουμε πριν από τη δεύτερη προσπάθεια
+const LOG_LIMIT = 300; // Πόσους χαρακτήρες από το σφάλμα του παρόχου γράφουμε στο log
 
 export class LlmError extends Error {} // Δικός μας τύπος σφάλματος, ώστε το bot.js να ξέρει ότι έφταιξε ο πάροχος
 
@@ -31,14 +32,14 @@ async function sendOnce(body) { // Στέλνει ένα αίτημα και ε�
       signal: AbortSignal.timeout(TIMEOUT_MS), // Ακυρώνει το αίτημα αν αργήσει πάνω από 30"
     }); // Τέλος του fetch
   } catch (error) { // Δεν φτάσαμε καν στον πάροχο ή αργήσαμε
-    const reason = error.name === "TimeoutError" ? `timeout ${TIMEOUT_MS / 1000}"` : error.message; // Ποιο ήταν το πρόβλημα
+    const reason = error.name === "TimeoutError" ? `timeout ${TIMEOUT_MS / 1000}"` : hideKey(error.message).slice(0, LOG_LIMIT); // Ποιο ήταν το πρόβλημα (σύντομα, χωρίς κλειδί)
     console.error(`[LLM] Αποτυχία σύνδεσης: ${reason}`); // Στο log
     throw new LlmError(`Αποτυχία σύνδεσης: ${reason}`); // Ελεγχόμενο σφάλμα
   } // Τέλος του try/catch
 } // Τέλος της sendOnce
 
 export async function callApi({ messages, tools }) { // Στέλνει τα μηνύματα (και τα tools) και επιστρέφει το μήνυμα του μοντέλου
-  const body = { model: config.model, messages, temperature: config.temperature }; // Το βασικό σώμα, χωρίς response_format
+  const body = { model: config.model, messages, temperature: config.temperature, max_tokens: config.maxTokens }; // Το βασικό σώμα· το max_tokens βάζει ταβάνι στο κόστος κάθε απάντησης
   if (tools && tools.length > 0) body.tools = tools; // Τα tools μπαίνουν μόνο αν υπάρχουν
 
   for (let attempt = 1; attempt <= 2; attempt++) { // Το πολύ 2 προσπάθειες: η κανονική και ένα retry
@@ -51,8 +52,8 @@ export async function callApi({ messages, tools }) { // Στέλνει τα μη
       return message; // Επιστρέφει { role, content, tool_calls? }
     } // Τέλος του ελέγχου
 
-    const errorBody = hideKey(await response.text()); // Ολόκληρο το σώμα του σφάλματος, χωρίς το κλειδί
-    console.error(`[LLM] Σφάλμα ${response.status} από τον πάροχο: ${errorBody}`); // Το πλήρες σφάλμα στο log
+    const errorBody = hideKey(await response.text()).slice(0, LOG_LIMIT); // Το σώμα του σφάλματος χωρίς το κλειδί, κομμένο (μπορεί να περιέχει κομμάτια των μηνυμάτων)
+    console.error(`[LLM] Σφάλμα ${response.status} από τον πάροχο: ${errorBody}`); // Στο log μόνο· ο πελάτης βλέπει γενικό μήνυμα
 
     if (attempt === 1 && shouldRetry(response.status)) { // Προσωρινό σφάλμα στην πρώτη προσπάθεια
       console.error(`[LLM] Νέα προσπάθεια σε ${RETRY_WAIT_MS / 1000}"...`); // Ενημερώνει το log

@@ -3,31 +3,50 @@
 import { fileURLToPath } from "node:url"; // Μετατρέπει το URL ενός φακέλου σε διαδρομή δίσκου
 import express from "express"; // Ο web server
 import cors from "cors"; // Ποιες σελίδες επιτρέπεται να καλούν τον server από τον browser
-import { config } from "./config.js"; // PORT και ALLOWED_ORIGINS
+import helmet from "helmet"; // Κεφαλίδες ασφαλείας σε κάθε απάντηση
+import { rateLimit } from "express-rate-limit"; // Όριο αιτημάτων ανά IP
+import { config } from "./config.js"; // PORT, ALLOWED_ORIGINS και τα όρια
 import { handleMessage } from "./bot.js"; // Ο πυρήνας, ίδιος με του terminal
-import { getHistory } from "./db.js"; // Το ιστορικό για το GET /history
+import { getHistory, tryUseSessionMessage } from "./db.js"; // Το ιστορικό και ο μετρητής μηνυμάτων ανά συζήτηση
+import { nowParts } from "./tools.js"; // Η σημερινή ημερομηνία στη ζώνη ώρας του μαγαζιού
+import { logError } from "./log.js"; // Ασφαλές log σφαλμάτων
 
 const BODY_LIMIT = "10kb"; // Μέγιστο μέγεθος σώματος αιτήματος
-const SESSION_ID_MIN = 8; // Ελάχιστο μήκος του sessionId
-const SESSION_ID_MAX = 100; // Μέγιστο μήκος του sessionId
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i; // Μορφή UUID, π.χ. "3f2b8c1e-9d4a-4f6b-8e2a-1c5d7e9f0a3b"
 const MESSAGE_MAX = 500; // Μέγιστο μήκος μηνύματος
 const HISTORY_LIMIT = 50; // Πόσα μηνύματα επιστρέφει το GET /history
 const GENERIC_ERROR = "Κάτι πήγε στραβά. Δοκιμάστε ξανά σε λίγο."; // Το μόνο που βλέπει ο χρήστης σε απρόσμενο σφάλμα
+const RATE_LIMIT_ERROR = "Στείλατε πολλά μηνύματα σε λίγο χρόνο. Περιμένετε ένα λεπτό και δοκιμάστε ξανά."; // 429 ανά IP
+const SESSION_LIMIT_ERROR = "Φτάσατε το όριο μηνυμάτων για σήμερα. Για ραντεβού καλέστε μας στο τηλέφωνο του καταστήματος."; // 429 ανά συζήτηση
 const PUBLIC_DIR = fileURLToPath(new URL("../public", import.meta.url)); // Ο φάκελος public/ δίπλα στο src/, όποιος κι αν είναι ο τρέχων φάκελος
+
+// ---------- 0) Όριο ανά IP (ορίζεται εδώ, γιατί μπαίνει πριν από το express.json παρακάτω) ----------
+
+const chatIpLimiter = rateLimit({ // Όριο ανά IP: προστατεύει από έναν που στέλνει ασταμάτητα (και με διαφορετικά sessionId)
+  windowMs: 60_000, // Παράθυρο ενός λεπτού
+  limit: config.rateLimitPerMin, // RATE_LIMIT_PER_MIN (προεπιλογή 20)
+  standardHeaders: "draft-8", // Κεφαλίδα RateLimit: ο client βλέπει πόσα του μένουν
+  legacyHeaders: false, // Όχι τις παλιές X-RateLimit-*
+  handler: (req, res) => res.status(429).json({ error: RATE_LIMIT_ERROR }), // 429 με ελληνικό μήνυμα σε JSON
+}); // Τέλος του chatIpLimiter. Ο μετρητής είναι στη μνήμη: αρκεί για έναν server (με πολλούς χρειάζεται κοινό store, π.χ. Redis)
 
 // ---------- 1) Δημιουργία της εφαρμογής και middleware ----------
 
 const app = express(); // Η εφαρμογή Express
-app.disable("x-powered-by"); // Δεν λέμε στον κόσμο ότι τρέχουμε Express
+app.set("trust proxy", config.trustProxy); // Από το TRUST_PROXY (εξήγηση στο config.js)· χωρίς proxy μένει false, ώστε το req.ip να είναι η πραγματική IP της σύνδεσης
+app.use(helmet({ // Κεφαλίδες ασφαλείας (CSP, X-Content-Type-Options, Referrer-Policy, HSTS κ.λπ.)· κρύβει και το X-Powered-By
+  crossOriginResourcePolicy: { policy: "cross-origin" }, // ΕΞΑΙΡΕΣΗ: το widget.js φορτώνεται από τις σελίδες των πελατών (άλλο origin)· με το "same-origin" ο browser θα το μπλόκαρε
+})); // Τέλος του helmet
 app.use(cors({ origin: config.allowedOrigins, methods: ["GET", "POST"] })); // Μόνο οι σελίδες της λίστας παίρνουν άδεια από τον browser
 app.use(express.static(PUBLIC_DIR)); // Σερβίρει τα αρχεία του public/ (widget.js, demo.html) όπως είναι
+app.use("/chat", chatIpLimiter); // Το όριο ανά IP ΠΡΙΝ το express.json: μετράνε και τα χαλασμένα ή τεράστια σώματα (αλλιώς θα περνούσαν απεριόριστα)
 app.use(express.json({ limit: BODY_LIMIT })); // Διαβάζει σώμα JSON έως 10kb· μεγαλύτερο απορρίπτεται πριν φτάσει σε εμάς
 
 // ---------- 2) Έλεγχος εισόδου ----------
 
 function validateSessionId(sessionId) { // Κοινός έλεγχος για /chat και /history· μήνυμα σφάλματος ή null
-  if (typeof sessionId !== "string" || sessionId.length < SESSION_ID_MIN || sessionId.length > SESSION_ID_MAX) { // Τύπος και μήκος
-    return `Το sessionId πρέπει να είναι κείμενο ${SESSION_ID_MIN}–${SESSION_ID_MAX} χαρακτήρων.`; // Λάθος sessionId (π.χ. ?sessionId=a&sessionId=b δίνει πίνακα, όχι κείμενο)
+  if (typeof sessionId !== "string" || !UUID.test(sessionId)) { // Μόνο κείμενο σε μορφή UUID: τίποτα άλλο δεν φτάνει στη βάση ή στα logs
+    return "Το sessionId πρέπει να είναι UUID."; // Λάθος sessionId (π.χ. ?sessionId=a&sessionId=b δίνει πίνακα, όχι κείμενο)
   } // Τέλος του ελέγχου
   return null; // Σωστό
 } // Τέλος της validateSessionId
@@ -37,10 +56,24 @@ function validateChatBody(body) { // Επιστρέφει μήνυμα σφάλ�
   const { sessionId, message } = body; // Τα δύο πεδία που περιμένουμε
   const sessionError = validateSessionId(sessionId); // Τύπος και μήκος
   if (sessionError) return sessionError; // Λάθος sessionId
-  if (typeof message !== "string" || message.trim() === "") return "Το message πρέπει να είναι μη κενό κείμενο."; // Κενό ή όχι κείμενο
-  if (message.length > MESSAGE_MAX) return `Το message πρέπει να έχει έως ${MESSAGE_MAX} χαρακτήρες.`; // Πολύ μεγάλο
+  if (typeof message !== "string" || message.trim() === "") return "Το message πρέπει να είναι μη κενό κείμενο."; // Κενό ή όχι κείμενο (μόνο κενά = κενό)
+  if ([...message].length > MESSAGE_MAX) return `Το message πρέπει να έχει 1–${MESSAGE_MAX} χαρακτήρες.`; // Μετράμε χαρακτήρες (ένα emoji = 1), όχι μονάδες UTF-16
   return null; // Όλα καλά
 } // Τέλος της validateChatBody
+
+// ---------- 2β) Όρια χρήσης ----------
+
+
+function sessionDailyLimit(req, res, next) { // Όριο ανά sessionId ανά ημέρα· τρέχει ΜΕΤΑ τον έλεγχο εισόδου, άρα το sessionId είναι έγκυρο UUID
+  if (tryUseSessionMessage(req.body.sessionId, nowParts().date, config.maxMessagesPerSessionDay)) return next(); // Μετράει +1 και συνεχίζει
+  res.status(429).json({ error: SESSION_LIMIT_ERROR }); // Τέλος για σήμερα (στη βάση: δεν μηδενίζεται με επανεκκίνηση)
+} // Τέλος της sessionDailyLimit
+
+function validateChat(req, res, next) { // Ο έλεγχος εισόδου ως middleware, ώστε να τρέχει ΠΡΙΝ το όριο ανά συζήτηση
+  const error = validateChatBody(req.body); // Πρώτα ο έλεγχος
+  if (error) return res.status(400).json({ error }); // 400 = λάθος του client
+  next(); // Σωστό: συνεχίζει
+} // Τέλος της validateChat
 
 // ---------- 3) Routes ----------
 
@@ -48,9 +81,7 @@ app.get("/health", (req, res) => { // Για να ελέγχει κάποιος 
   res.json({ status: "ok" }); // Δεν καλεί το μοντέλο, άρα είναι γρήγορο και δωρεάν
 }); // Τέλος του /health
 
-app.post("/chat", async (req, res) => { // Ένα μήνυμα χρήστη → μία απάντηση bot
-  const error = validateChatBody(req.body); // Πρώτα ο έλεγχος
-  if (error) return res.status(400).json({ error }); // 400 = λάθος του client, με συγκεκριμένο μήνυμα
+app.post("/chat", validateChat, sessionDailyLimit, async (req, res) => { // Σειρά: όριο IP (πιο πάνω) → έλεγχος εισόδου → όριο συζήτησης → bot
   const { reply, options } = await handleMessage(req.body.sessionId, req.body.message.trim()); // Ο πυρήνας κάνει όλη τη δουλειά
   res.json(options ? { reply, options } : { reply }); // { reply } ή { reply, options } αν υπάρχουν κουμπιά
 }); // Τέλος του /chat. Αν πεταχτεί σφάλμα εδώ, το Express 5 το στέλνει μόνο του στο error handler
@@ -70,7 +101,7 @@ app.use((req, res) => { // Οποιαδήποτε άλλη διαδρομή
 app.use((err, req, res, next) => { // Το Express αναγνωρίζει το error handler από τα 4 ορίσματα
   if (err.type === "entity.too.large") return res.status(413).json({ error: `Το σώμα ξεπερνά τα ${BODY_LIMIT}.` }); // Από το express.json
   if (err.type === "entity.parse.failed") return res.status(400).json({ error: "Το σώμα δεν είναι έγκυρο JSON." }); // Χαλασμένο JSON
-  console.error(`[server] ${req.method} ${req.path}:`, err); // Το πραγματικό σφάλμα, ολόκληρο, ΜΟΝΟ στο log
+  logError(`server ${req.method} ${req.path}`, err); // Τύπος και σύντομο μήνυμα ΜΟΝΟ στο log (χωρίς κλειδιά, χωρίς το σώμα του αιτήματος)
   res.status(500).json({ error: GENERIC_ERROR }); // Ο χρήστης βλέπει μόνο γενικό μήνυμα, χωρίς λεπτομέρειες του κώδικα
 }); // Τέλος του error handler
 

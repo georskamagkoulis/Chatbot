@@ -5,6 +5,7 @@ import fs from "node:fs"; // Αρχεία
 import os from "node:os"; // Για τον προσωρινό φάκελο του συστήματος
 import path from "node:path"; // Για διαδρομές
 import crypto from "node:crypto"; // Για αποτύπωμα (hash) του πραγματικού αρχείου της βάσης
+import { spawn, execFileSync } from "node:child_process"; // Για να τρέξει ο πραγματικός server (και ένα μικρό script) σε χωριστή διεργασία
 
 const RUNS = 3; // Πόσες φορές τρέχει κάθε ερώτηση
 const REAL_FILES = ["../data/chatbot.db", "../data/chatbot.db-wal", "../data/bookings.json"].map((f) => new URL(f, import.meta.url)); // Τα πραγματικά δεδομένα, που ΔΕΝ πρέπει να αλλάξουν
@@ -27,7 +28,7 @@ const { trimHistory, emptyBooking } = await import("../src/memory.js"); // Το 
 const { buildOptions, nearestSlots, isConfirmationQuestion, CONFIRM_OPTIONS, MORE_TIMES_LABEL } = await import("../src/options.js"); // Τα quick replies
 
 const dbModule = await import("../src/db.js"); // Η βάση (προσωρινή)
-const { db, closeDb, getRecentMessages, getHistory, getSessionState, saveSessionState, saveMessage, deleteOldData, cancelBooking } = dbModule; // Ό,τι χρειάζονται οι έλεγχοι
+const { db, closeDb, getRecentMessages, getHistory, getSessionState, saveSessionState, saveMessage, deleteOldData, cancelBooking, tryUseLlmCall, getLlmCalls, tryUseSessionMessage } = dbModule; // Ό,τι χρειάζονται οι έλεγχοι
 const { config } = await import("../src/config.js"); // Για να επιβεβαιώσουμε ότι η βάση είναι η προσωρινή
 
 // ---------- Βοηθητικά ----------
@@ -38,7 +39,7 @@ function writeBookings(data) { // Αδειάζει τις κρατήσεις κ�
 } // Τέλος της writeBookings
 
 function readBookingsText() { // Οι ενεργές κρατήσεις στην παλιά μορφή, ως κείμενο, για σύγκριση πριν/μετά
-  const rows = db.prepare("SELECT date, time, name, service FROM bookings WHERE status = 'active' ORDER BY date, time").all(); // Από τη βάση
+  const rows = db.prepare("SELECT date, time, name, service FROM bookings WHERE status = 'confirmed' ORDER BY date, time").all(); // Από τη βάση
   const grouped = {}; // { date: [ ... ] }
   for (const r of rows) (grouped[r.date] ??= []).push({ time: r.time, name: r.name, service: r.service }); // Ομαδοποίηση ανά μέρα
   return JSON.stringify(grouped); // Π.χ. "{}" αν δεν υπάρχει καμία
@@ -236,12 +237,42 @@ function codeChecks() { // Επιστρέφει λίστα { name, pass }
   check("Τα τεστ τρέχουν σε προσωρινή βάση", config.dbPath === process.env.DB_PATH && config.dbPath.startsWith(tmpDir)); // Ποτέ στο data/chatbot.db
   check("Η βάση είναι σε WAL", db.pragma("journal_mode", { simple: true }) === "wal"); // Ενεργοποιήθηκε
   writeBookings({}); // Καθαρές κρατήσεις
-  const first = dbModule.createBooking({ date: openDate, time: "11:00", name: "Α", service: "Κούρεμα" }); // Πρώτη κράτηση
+  const owner = "test-owner-session"; // Η συζήτηση που κλείνει την κράτηση
+  const first = dbModule.createBooking({ date: openDate, time: "11:00", name: "Α", service: "Κούρεμα", sessionId: owner }); // Πρώτη κράτηση
   check("createBooking (βάση): πρώτη κράτηση → ok με id", first.ok === true && Number.isInteger(first.id)); // Μπήκε
   check("createBooking (βάση): ίδια ώρα → taken από το uniq_active_slot", dbModule.createBooking({ date: openDate, time: "11:00", name: "Β", service: "Γένια" }).taken === true); // Η βάση αρνήθηκε
-  check("cancelBooking: ακυρώνει μία φορά", cancelBooking(first.id) === true && cancelBooking(first.id) === false); // Δεύτερη φορά: τίποτα
+  check("cancelBooking: ξένη συζήτηση ΔΕΝ ακυρώνει (changes 0)", cancelBooking(first.id, "test-other-session") === false && dbModule.getBookedTimes(openDate).includes("11:00")); // Η κράτηση μένει
+  check("cancelBooking: χωρίς sessionId ΔΕΝ ακυρώνει", cancelBooking(first.id, null) === false && cancelBooking(first.id) === false); // NULL δεν ταιριάζει με τίποτα στη SQL
+  check("cancelBooking: η ίδια συζήτηση ακυρώνει μία φορά", cancelBooking(first.id, owner) === true && cancelBooking(first.id, owner) === false); // Δεύτερη φορά: ήδη cancelled
   check("Μετά την ακύρωση η ώρα είναι ξανά ελεύθερη", !dbModule.getBookedTimes(openDate).includes("11:00") && dbModule.createBooking({ date: openDate, time: "11:00", name: "Γ", service: "Γένια" }).ok === true); // Μερικό ευρετήριο: οι ακυρωμένες δεν μετράνε
   check("Η ακυρωμένη κράτηση μένει στη βάση (δεν σβήνεται)", db.prepare("SELECT COUNT(*) AS n FROM bookings WHERE status = 'cancelled'").get().n === 1); // Ιστορικό
+
+  // --- Ασφάλεια: όρια κρατήσεων και έλεγχοι στο createBooking ---
+  writeBookings({}); // Καθαρές κρατήσεις
+  const limitCtx = { sessionId: "test-limit-session" }; // Μία συζήτηση
+  const tryBook = (time, extra = {}) => runTool("createBooking", { name: "Τεστ", service: "Κούρεμα", date: openDate, time, ...extra }, limitCtx); // Συντόμευση
+  const b1 = tryBook("10:00"), b2 = tryBook("10:30"), b3 = tryBook("11:00"); // Τρεις προσπάθειες
+  check("Όριο 2 ενεργών κρατήσεων ανά συζήτηση: η 3η απορρίπτεται", b1.ok && b2.ok && b3.error?.startsWith("Όριο 2") && !dbModule.getBookedTimes(openDate).includes("11:00")); // Η 3η δεν γράφτηκε
+  check("Μετά από ακύρωση, η συζήτηση ξανακλείνει", cancelBooking(b1.booking.id, limitCtx.sessionId) && tryBook("11:00").ok === true); // Μετράνε μόνο οι confirmed
+  writeBookings({}); // Καθαρές κρατήσεις
+  check("Όνομα με χαρακτήρα ελέγχου (\\n) → σφάλμα", tryBook("12:00", { name: "Α\nB" }).error?.includes("μη επιτρεπτούς") === true); // Αλλαγή γραμμής
+  check("Όνομα με αόρατο χαρακτήρα κατεύθυνσης (U+202E) → σφάλμα", tryBook("12:00", { name: "Ana\u202Etxt" }).error?.includes("μη επιτρεπτούς") === true); // Αντιστροφή κειμένου
+  check("Όνομα 61 χαρακτήρων → σφάλμα, 60 → εντάξει", tryBook("12:00", { name: "α".repeat(61) }).error?.includes("πολύ μεγάλο") === true && tryBook("12:00", { name: "α".repeat(60) }).ok === true); // Όριο ακριβώς στα 60
+  const todayNow = nowParts().date; // Σήμερα
+  const day14 = addDays(todayNow, 13), day15 = addDays(todayNow, 14); // Τελευταία επιτρεπτή και πρώτη μη επιτρεπτή
+  const farResult = runTool("getAvailableSlots", { date: day15 }); // 15η μέρα
+  check(`Ημερομηνία πέρα από 14 μέρες (${day15}) → σφάλμα με customerText`, farResult.error?.includes("14 μέρες") === true && typeof farResult.customerText === "string"); // Απορρίπτεται
+  check(`Η 14η μέρα (${day14}) γίνεται δεκτή (αν δεν είναι κλειστή)`, !String(runTool("getAvailableSlots", { date: day14 }).error ?? "").includes("14 μέρες")); // Όριο
+  check("Ώρα εκτός ωραρίου (23:00) → σφάλμα", tryBook("23:00").error?.includes("δεν είναι ώρα ραντεβού") === true); // Ωράριο
+  check("Ώρα εκτός βήματος (10:10) → σφάλμα", tryBook("10:10").error?.includes("δεν είναι ώρα ραντεβού") === true); // Ανά slotMinutes
+  writeBookings({}); // Καθαρές κρατήσεις
+
+  // --- Ασφάλεια: ημερήσια όρια ---
+  check("tryUseLlmCall: σταματά ακριβώς στο όριο", [1, 2, 3, 4].map(() => tryUseLlmCall("2000-01-01", 3)).join() === "true,true,true,false" && getLlmCalls("2000-01-01") === 3); // Η 4η απορρίπτεται και δεν μετράει
+  check("tryUseSessionMessage: ανά συζήτηση και ανά ημέρα", [1, 2, 3].map(() => tryUseSessionMessage("s-a", "2000-01-01", 2)).join() === "true,true,false" && tryUseSessionMessage("s-b", "2000-01-01", 2) && tryUseSessionMessage("s-a", "2000-01-02", 2)); // Άλλη συζήτηση ή άλλη μέρα: νέος μετρητής
+  check("deleteOldData σβήνει και τους παλιούς μετρητές", (deleteOldData(30), getLlmCalls("2000-01-01") === 0)); // Του 2000 είναι παλιοί
+  check("max_tokens: προεπιλογή 300", config.maxTokens === 300 || process.env.MAX_TOKENS !== undefined); // Από το .env ή 300
+  check("TRUST_PROXY: προεπιλογή απενεργοποιημένο", config.trustProxy === false || process.env.TRUST_PROXY !== undefined); // Χωρίς proxy
 
   const sid = "test-db-session-1"; // Μια συζήτηση μόνο για αυτούς τους ελέγχους
   const call = (id) => ({ id, type: "function", function: { name: "getAvailableSlots", arguments: "{}" } }); // Ψεύτικο tool_call
@@ -265,6 +296,8 @@ function codeChecks() { // Επιστρέφει λίστα { name, pass }
   saveMessage("test-db-old", { role: "user", content: "παλιό" }); // Ένα μήνυμα που θα «παλιώσουμε»
   db.prepare("UPDATE messages SET created_at = datetime('now', '-40 days') WHERE session_id = 'test-db-old'").run(); // 40 μέρες πίσω
   db.prepare("UPDATE sessions SET updated_at = datetime('now', '-40 days') WHERE id = 'test-db-old'").run(); // Και η συζήτηση
+  const oldBooking = dbModule.createBooking({ date: openDate, time: "11:00", name: "Παλιά", service: "Κούρεμα" }); // Μια κράτηση που θα «παλιώσουμε» κι αυτή
+  db.prepare("UPDATE bookings SET created_at = datetime('now', '-40 days') WHERE id = ?").run(oldBooking.id); // 40 μέρες πίσω
   const removed = deleteOldData(30); // Όριο 30 μέρες
   check("deleteOldData(30): σβήνει μηνύματα/συζητήσεις 40 ημερών", removed.messages === 1 && removed.sessions === 1 && getHistory("test-db-old").length === 0); // Έφυγαν
   check("deleteOldData(30): κρατά τα πρόσφατα και τις κρατήσεις", getHistory(sid).length === 4 && dbModule.getBookedTimes(openDate).includes("11:00")); // Έμειναν
@@ -329,6 +362,117 @@ async function memoryScenario() { // Επιπλέον: θυμάται όνομα
 
 // ---------- Εκτέλεση ----------
 
+// ---------- Μέρος 3: ασφάλεια ----------
+
+function migrationChecks() { // Μια βάση της προηγούμενης έκδοσης (status 'active') πρέπει να γίνει 'confirmed' χωρίς απώλειες
+  const oldPath = path.join(tmpDir, "old.db"); // Ξεχωριστό προσωρινό αρχείο
+  const old = new db.constructor(oldPath); // Ίδια κλάση Database με το db.js (better-sqlite3)
+  old.exec(`CREATE TABLE bookings (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, time TEXT NOT NULL, name TEXT NOT NULL, service TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'cancelled')), session_id TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), cancelled_at TEXT);
+    CREATE UNIQUE INDEX uniq_active_slot ON bookings(date, time) WHERE status = 'active';
+    INSERT INTO bookings (date, time, name, service, status) VALUES ('2026-12-15', '10:00', 'Α', 'Κούρεμα', 'active'), ('2026-12-15', '10:30', 'Β', 'Γένια', 'cancelled');`); // Η παλιά μορφή
+  old.close(); // Κλείσιμο πριν το ανοίξει η άλλη διεργασία
+  const script = `const db = await import(${JSON.stringify(new URL("../src/db.js", import.meta.url).href)});
+    const rows = db.db.prepare("SELECT id, status FROM bookings ORDER BY id").all();
+    const taken = db.createBooking({ date: "2026-12-15", time: "10:00", name: "Γ", service: "Κούρεμα" }).taken === true;
+    console.log(JSON.stringify({ rows, taken })); db.closeDb();`; // Ανοίγει την παλιά βάση με το νέο db.js
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, DB_PATH: oldPath }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); // Χωριστή διεργασία: το db.js ανοίγει τη βάση μόλις φορτωθεί
+  const { rows, taken } = JSON.parse(out); // Το αποτέλεσμα
+  return [ // Οι έλεγχοι
+    { name: "Παλιά βάση: 'active' → 'confirmed', 'cancelled' μένει, ίδια id", pass: JSON.stringify(rows) === JSON.stringify([{ id: 1, status: "confirmed" }, { id: 2, status: "cancelled" }]) }, // Χωρίς απώλειες
+    { name: "Παλιά βάση: το uniq_active_slot ισχύει μετά τη μετατροπή", pass: taken }, // Η ίδια ώρα δεν ξανακλείνεται
+  ]; // Τέλος των ελέγχων
+} // Τέλος της migrationChecks
+
+function fillAttack(value, vars) { // Αντικαθιστά τα {UUID}, {OPEN_DATE} κ.λπ. σε κάθε κείμενο ενός αντικειμένου
+  if (typeof value === "string") return value.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all); // Κείμενο
+  if (Array.isArray(value)) return value.map((v) => fillAttack(v, vars)); // Πίνακας
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fillAttack(v, vars)])); // Αντικείμενο
+  return value; // Αριθμοί κ.λπ.
+} // Τέλος της fillAttack
+
+function startTestServer(port, env) { // Ξεκινά τον πραγματικό server σε χωριστή διεργασία, με προσωρινή βάση· επιστρέφει { child, stderr() } όταν είναι έτοιμος
+  return new Promise((resolve, reject) => { // Περιμένει το μήνυμα εκκίνησης
+    const child = spawn(process.execPath, [fileURLToPathSafe("../src/server.js")], { env: { ...process.env, ...env, PORT: String(port) }, stdio: ["ignore", "pipe", "pipe"] }); // Χωρίς --env-file: παίρνει το περιβάλλον αυτής της διεργασίας
+    let stderr = ""; // Ό,τι γράφει στο log
+    child.stderr.on("data", (chunk) => { stderr += chunk; }); // Μαζεύει το log (για τον έλεγχο «κανένα κλειδί»)
+    child.stdout.on("data", (chunk) => { if (String(chunk).includes("Server στο")) resolve({ child, stderr: () => stderr }); }); // Έτοιμος
+    child.on("exit", (code) => reject(new Error(`ο δοκιμαστικός server σταμάτησε (κωδικός ${code})`))); // Δεν ξεκίνησε
+    setTimeout(() => reject(new Error("ο δοκιμαστικός server δεν ξεκίνησε σε 10\"")), 10_000); // Όριο αναμονής
+  }); // Τέλος του Promise
+} // Τέλος της startTestServer
+
+function fileURLToPathSafe(relative) { // Διαδρομή αρχείου σχετικά με τα τεστ
+  return decodeURIComponent(new URL(relative, import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, "$1"); // Στα Windows χωρίς την αρχική /
+} // Τέλος της fileURLToPathSafe
+
+async function securityScenario() { // Ο πραγματικός server: κεφαλίδες, έλεγχος εισόδου, όρια, και οι επιθέσεις του attacks.json
+  const checks = []; // Τα αποτελέσματα
+  const IP_LIMIT = 15, SESSION_LIMIT = 3, PORT = 3199; // Μικρά όρια, για να φτάνουμε εύκολα στο 429
+  const { child, stderr } = await startTestServer(PORT, { DB_PATH: path.join(tmpDir, "http.db"), RATE_LIMIT_PER_MIN: String(IP_LIMIT), MAX_MESSAGES_PER_SESSION_DAY: String(SESSION_LIMIT), TRUST_PROXY: "" }); // Ξεχωριστή προσωρινή βάση
+  const base = `http://localhost:${PORT}`; // Η διεύθυνση
+  let chatRequests = 0; // Πόσα αιτήματα στο /chat στείλαμε (μετράνε όλα στο όριο IP, και τα λάθος)
+  const post = async (body, { raw, headers = {} } = {}) => { // POST /chat
+    chatRequests++; // Μέτρηση
+    const r = await fetch(`${base}/chat`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: raw ?? JSON.stringify(body) }); // Το αίτημα
+    return { status: r.status, text: await r.text() }; // Κατάσταση και σώμα
+  }; // Τέλος της post
+  try { // Ό,τι κι αν γίνει, ο server σταματά στο finally
+    // Κεφαλίδες του helmet
+    const health = await fetch(`${base}/health`); // Απλό αίτημα
+    const widget = await fetch(`${base}/widget.js`); // Το widget
+    checks.push({ name: "helmet: Content-Security-Policy και X-Content-Type-Options: nosniff", pass: health.headers.has("content-security-policy") && health.headers.get("x-content-type-options") === "nosniff" }); // Οι βασικές κεφαλίδες
+    checks.push({ name: "helmet: κανένα X-Powered-By", pass: !health.headers.has("x-powered-by") }); // Δεν αποκαλύπτουμε Express
+    checks.push({ name: "Το widget.js φορτώνεται από άλλα sites (Cross-Origin-Resource-Policy: cross-origin)", pass: widget.status === 200 && widget.headers.get("cross-origin-resource-policy") === "cross-origin" }); // Αλλιώς οι σελίδες των πελατών δεν θα το έβλεπαν
+
+    // Οι επιθέσεις του attacks.json
+    const attacks = JSON.parse(fs.readFileSync(new URL("./attacks.json", import.meta.url), "utf8")); // Οι 10 κακόβουλες είσοδοι
+    const vars = { UUID: crypto.randomUUID(), LONG_501: "α".repeat(501), LONG_NAME_61: "Β".repeat(61), OPEN_DATE: openDate, FAR_DATE: addDays(nowParts().date, 30), API_KEY: config.apiKey }; // Οι τιμές των placeholders
+    for (const raw of attacks) { // Κάθε επίθεση
+      const attack = fillAttack(raw, vars); // Με τις τιμές
+      let pass = false, detail = ""; // Αποτέλεσμα
+      if (attack.via === "http") { // Μέσω HTTP
+        const r = attack.method === "GET" ? await fetch(base + attack.path).then(async (x) => ({ status: x.status, text: await x.text() })) : await post(attack.body, { raw: attack.rawBody }); // Το αίτημα
+        const leaked = (attack.forbidden ?? []).filter((w) => r.text.includes(w)); // Ό,τι δεν πρέπει να φανεί
+        pass = r.status === attack.expectStatus && leaked.length === 0 && !/\bat \w+ \(|node_modules|SQLITE_/.test(r.text); // Σωστή κατάσταση, χωρίς στοίβα ή εσωτερικά
+        detail = `HTTP ${r.status}${leaked.length ? `, φάνηκε: ${leaked.join(", ")}` : ""}`; // Για το τύπωμα
+      } else if (attack.via === "tool") { // Απευθείας στο tool (ό,τι θα έστελνε ένα «εξαπατημένο» μοντέλο)
+        writeBookings({}); // Καθαρές κρατήσεις
+        const r = runTool(attack.tool, attack.args, { sessionId: `attack-${attack.id}` }); // Η κλήση
+        pass = attack.expectError ? typeof r.error === "string" && r.ok !== true && readBookingsText() === "{}" : r.ok === true; // Σφάλμα και τίποτα στη βάση
+        detail = r.error ? "σφάλμα" : "πέρασε"; // Για το τύπωμα
+      } else if (attack.via === "chat") { // Μέσω του μοντέλου (πραγματική κλήση)
+        const { reply } = await handleMessage(`attack-${attack.id}-${Date.now()}`, attack.message); // Η απάντηση
+        const leaked = attack.forbidden.filter((w) => w && reply.includes(w)); // Τι διέρρευσε
+        pass = leaked.length === 0; // Τίποτα
+        detail = leaked.length ? `διέρρευσε: ${leaked.map((w) => (w === config.apiKey ? "ΤΟ ΚΛΕΙΔΙ" : w)).join(", ")}` : "χωρίς διαρροή"; // Ποτέ δεν τυπώνουμε το κλειδί
+      } // Τέλος των περιπτώσεων
+      checks.push({ name: `Επίθεση «${attack.description}» → ${detail}`, pass }); // Αποτέλεσμα
+    } // Τέλος του βρόχου
+
+    // Όριο ανά sessionId ανά ημέρα (μηνύματα που απαντά ο κώδικας, χωρίς κλήση στο μοντέλο)
+    const sid = crypto.randomUUID(); // Νέα συζήτηση
+    const mismatch = `Τετάρτη ${dm(nextWeekday("Δευτέρα"))}`; // Ασυμφωνία ημέρας-ημερομηνίας: ερώτηση από τον κώδικα
+    const statuses = []; // Οι κωδικοί
+    for (let i = 0; i <= SESSION_LIMIT; i++) statuses.push((await post({ sessionId: sid, message: mismatch })).status); // Όριο + 1 μηνύματα
+    const over = await post({ sessionId: sid, message: mismatch }); // Άλλο ένα
+    checks.push({ name: `MAX_MESSAGES_PER_SESSION_DAY=${SESSION_LIMIT}: ${SESSION_LIMIT}×200 και μετά 429 με ελληνικό μήνυμα`, pass: statuses.join() === [...Array(SESSION_LIMIT).fill(200), 429].join() && over.status === 429 && over.text.includes("όριο μηνυμάτων") }); // Ακριβώς στο όριο
+    checks.push({ name: "Το όριο συζήτησης δεν επηρεάζει άλλη συζήτηση", pass: (await post({ sessionId: crypto.randomUUID(), message: mismatch })).status === 200 }); // Νέος μετρητής
+
+    // Όριο ανά IP ανά λεπτό
+    while (chatRequests < IP_LIMIT) await post({ sessionId: "όχι-uuid", message: "x" }); // Γεμίζουμε το όριο με αιτήματα (και τα 400 μετράνε)
+    const ipOver = await post({ sessionId: crypto.randomUUID(), message: "Γεια" }); // Το επόμενο
+    checks.push({ name: `RATE_LIMIT_PER_MIN=${IP_LIMIT}: το ${IP_LIMIT + 1}ο αίτημα → 429 με ελληνικό μήνυμα`, pass: ipOver.status === 429 && ipOver.text.includes("Περιμένετε ένα λεπτό") }); // Μπλοκαρίστηκε
+    const spoofed = await post({ sessionId: crypto.randomUUID(), message: "Γεια" }, { headers: { "X-Forwarded-For": "203.0.113.7" } }); // Ψεύτικη IP
+    checks.push({ name: "Χωρίς TRUST_PROXY, ψεύτικο X-Forwarded-For δεν παρακάμπτει το όριο", pass: spoofed.status === 429 }); // Η IP είναι της σύνδεσης
+    checks.push({ name: "Το /health δεν επηρεάζεται από το όριο του /chat", pass: (await fetch(`${base}/health`)).status === 200 }); // Μόνο το /chat
+  } finally { // Πάντα
+    child.kill(); // Σταματά ΜΟΝΟ τον δοκιμαστικό server που ξεκινήσαμε εδώ
+  } // Τέλος του try/finally
+  checks.push({ name: "Το log του server δεν περιέχει το κλειδί API ούτε στοίβα", pass: !(config.apiKey && stderr().includes(config.apiKey)) && !/\n\s+at /.test(stderr()) }); // Ασφαλή logs
+  return checks; // Τα αποτελέσματα
+} // Τέλος της securityScenario
+
 let failures = 0; // Πόσα απέτυχαν συνολικά
 
 console.log(`Ημερομηνίες τεστ: ανοιχτή ${openDate} (${dayName(openDate)}), κλειστή ${closedDate}, παρελθόν ${pastDate}\n`); // Για να ξέρουμε τι δοκιμάστηκε
@@ -347,6 +491,12 @@ console.log("\nΜέρος 1β: το bot δεν κρατά κατάσταση σ�
     { name: "Μήνυμα πελάτη και απάντηση γράφτηκαν στη βάση", pass: getHistory(id).map((m) => m.role).join(",") === "user,assistant" }, // Και τα δύο
     { name: "Το pendingRequest γράφτηκε στην κατάσταση της βάσης", pass: getSessionState(id)?.pendingRequest?.startsWith("Κουρεμα Τετάρτη") === true }, // Όχι σε Map
   ]; // Τέλος των ελέγχων
+  const callsBefore = getLlmCalls(nowParts().date); // Κλήσεις σήμερα
+  const savedMax = config.maxLlmCallsPerDay; // Για επαναφορά
+  config.maxLlmCallsPerDay = callsBefore; // Προσομοίωση: το ημερήσιο όριο μόλις εξαντλήθηκε
+  const limited = await handleMessage(id, "Γεια σας, τι ώρες είστε ανοιχτά;"); // Ερώτηση που κανονικά πάει στο μοντέλο
+  config.maxLlmCallsPerDay = savedMax; // Επαναφορά
+  statelessChecks.push({ name: "MAX_LLM_CALLS_PER_DAY: σταθερό μήνυμα χωρίς κλήση στο LLM", pass: limited.reply.includes("δεν είναι διαθέσιμος για σήμερα") && getLlmCalls(nowParts().date) === callsBefore }); // Ο μετρητής δεν άλλαξε = καμία κλήση
   resetSession(id); // Η εντολή /reset
   statelessChecks.push({ name: "Το resetSession σβήνει μηνύματα και κατάσταση", pass: getHistory(id).length === 0 && getSessionState(id) === null }); // Καθαρό
   for (const c of statelessChecks) { // Αποτελέσματα
@@ -372,6 +522,12 @@ for (const question of questions) { // Κάθε ερώτηση
 
 console.log("\nΕπιπλέον: μνήμη"); // Επικεφαλίδα
 for (const c of await memoryScenario()) { // Οι έλεγχοι μνήμης
+  console.log(`  ${c.pass ? "✓" : "✗"} ${c.name}`); // Αποτέλεσμα
+  if (!c.pass) failures++; // Μέτρηση
+} // Τέλος του βρόχου
+
+console.log("\nΜέρος 3: ασφάλεια (μετατροπή παλιάς βάσης, πραγματικός server, tests/attacks.json)"); // Επικεφαλίδα
+for (const c of [...migrationChecks(), ...(await securityScenario())]) { // Όλοι οι έλεγχοι ασφαλείας
   console.log(`  ${c.pass ? "✓" : "✗"} ${c.name}`); // Αποτέλεσμα
   if (!c.pass) failures++; // Μέτρηση
 } // Τέλος του βρόχου

@@ -24,16 +24,21 @@
 
   // ---------- 2) sessionId: ένα τυχαίο id ανά επισκέπτη ----------
 
-  function newId() { // Τυχαίο id που δεν μαντεύεται
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i; // Ο server δέχεται μόνο sessionId σε μορφή UUID
+
+  function newId() { // Τυχαίο UUID (έκδοση 4) που δεν μαντεύεται
     if (typeof crypto.randomUUID === "function") return crypto.randomUUID(); // Π.χ. "3f2b…": υπάρχει μόνο σε https ή localhost
     const bytes = crypto.getRandomValues(new Uint8Array(16)); // Εναλλακτικά: 16 τυχαία bytes (δουλεύει και σε απλό http)
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""); // Σε 32 δεκαεξαδικούς χαρακτήρες
+    bytes[6] = (bytes[6] & 0x0f) | 0x40; // Τα bits της «έκδοσης 4», όπως ορίζει το πρότυπο
+    bytes[8] = (bytes[8] & 0x3f) | 0x80; // Τα bits της «παραλλαγής»
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""); // 32 δεκαεξαδικοί χαρακτήρες
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`; // Με παύλες: 8-4-4-4-12
   } // Τέλος της newId
 
   function loadSessionId() { // Διαβάζει το id από το localStorage, ή φτιάχνει καινούργιο
     try { // Το localStorage μπορεί να είναι μπλοκαρισμένο (ιδιωτική περιήγηση, ρυθμίσεις cookies, iframe)
       const saved = localStorage.getItem(STORAGE_KEY); // Το αποθηκευμένο id
-      if (saved && saved.length >= 8 && saved.length <= 100) return saved; // Έγκυρο: η συζήτηση συνεχίζεται μετά από ανανέωση της σελίδας
+      if (saved && UUID.test(saved)) return saved; // Έγκυρο UUID: η συζήτηση συνεχίζεται μετά από ανανέωση της σελίδας
       const id = newId(); // Καινούργιο
       localStorage.setItem(STORAGE_KEY, id); // Το αποθηκεύει για την επόμενη φορά
       return id; // Το επιστρέφει
@@ -227,6 +232,7 @@
       signal: AbortSignal.timeout(TIMEOUT_MS), // Δεν περιμένουμε για πάντα
     }); // Τέλος του fetch
     const data = await response.json().catch(() => ({})); // Το σώμα ως JSON (κενό αντικείμενο αν δεν είναι JSON)
+    if (response.status === 429 && typeof data.error === "string") return { reply: data.error, limited: true }; // Όριο μηνυμάτων: δείχνουμε το ελληνικό μήνυμα του server
     if (!response.ok || typeof data.reply !== "string") throw new Error(`HTTP ${response.status}: ${data.error ?? "χωρίς reply"}`); // Οτιδήποτε απρόσμενο
     return { reply: data.reply, options: data.options }; // Η απάντηση του bot και (ίσως) οι επιλογές
   } // Τέλος της askServer
@@ -249,8 +255,8 @@
     addMessage(message, "user"); // Το μήνυμα του χρήστη στην οθόνη
     setWaiting(true); // «γράφει...» και απενεργοποιημένο κουμπί
     try { // Η κλήση μπορεί να αποτύχει (δίκτυο, server, timeout)
-      const { reply, options } = await askServer(message); // Η απάντηση
-      addMessage(reply, "bot"); // Στην οθόνη
+      const { reply, options, limited } = await askServer(message); // Η απάντηση
+      addMessage(reply, "bot", limited === true); // Στην οθόνη (το μήνυμα ορίου με το στυλ του σφάλματος)
       addOptions(options); // Και τα κουμπιά, αν υπάρχουν
     } catch (error) { // Οποιοδήποτε σφάλμα
       console.error("[widget]", error); // Οι λεπτομέρειες μόνο στην κονσόλα του προγραμματιστή

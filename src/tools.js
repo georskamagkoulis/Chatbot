@@ -2,9 +2,15 @@
 
 import fs from "node:fs"; // Για ανάγνωση του business.json
 import { config } from "./config.js"; // Διαδρομές αρχείων και ζώνη ώρας
+import { logError } from "./log.js"; // Ασφαλές log σφαλμάτων
 import * as db from "./db.js"; // Οι κρατήσεις στη βάση SQLite
 
-export const DAY_NAMES = ["Κυριακή", "Δευτέρα", "Τρίτη", "Τετάρτη", "Πέμπτη", "Παρασκευή", "Σάββατο"]; // Με τη σειρά του getUTCDay() (0 = Κυριακή)
+const MAX_DAYS_AHEAD = 14; // Κρατήσεις μόνο μέσα στις επόμενες 14 μέρες (σήμερα έως σήμερα + 13)
+const MAX_BOOKINGS_PER_SESSION = 2; // Το πολύ 2 επιβεβαιωμένες κρατήσεις ανά συζήτηση (κατά της «δέσμευσης» όλων των ωρών από έναν)
+const MAX_NAME_LENGTH = 60; // Μέγιστο μήκος ονόματος
+const INVISIBLE_CHARS = /[\p{Cc}\p{Cf}]/u; // Χαρακτήρες ελέγχου (\n, \t, \u0000…) και αόρατοι χαρακτήρες μορφοποίησης (π.χ. αντιστροφή κατεύθυνσης κειμένου)
+
+export const DAY_NAMES =["Κυριακή", "Δευτέρα", "Τρίτη", "Τετάρτη", "Πέμπτη", "Παρασκευή", "Σάββατο"]; // Με τη σειρά του getUTCDay() (0 = Κυριακή)
 
 // ---------- Ορισμοί tools για το API ----------
 
@@ -167,6 +173,10 @@ function checkDate(date, business, context) { // Έγκυρη, ίδια μέρα
   if (dayError) return dayError; // Όχι: το μοντέλο έκανε λάθος υπολογισμό
   const label = dateLabel(date); // Η ετικέτα για τον πελάτη, π.χ. "Δευτέρα 14/12"
   if (date < nowParts().date) return { error: `Η ημερομηνία ${date} έχει περάσει.`, date, dateLabel: label, customerText: `Η ${label} έχει περάσει.` }; // Οι "YYYY-MM-DD" συγκρίνονται σωστά ως κείμενο
+  const lastDay = addDays(nowParts().date, MAX_DAYS_AHEAD - 1); // Η τελευταία μέρα που δεχόμαστε (σήμερα + 13 = οι 14 μέρες του ημερολογίου)
+  if (date > lastDay) { // Πολύ μακριά
+    return { error: `Η ${date} είναι πέρα από τις ${MAX_DAYS_AHEAD} μέρες.`, date, dateLabel: label, customerText: `Ραντεβού κλείνουμε έως ${MAX_DAYS_AHEAD} μέρες μπροστά, δηλαδή έως ${onDateLabel(lastDay)}.` }; // Με ετικέτα από τον κώδικα
+  } // Τέλος του ελέγχου
   if (business.hours.closedDays.includes(dayName(date))) { // Κλειστή μέρα
     return { error: `Είμαστε κλειστά ${onDateLabel(date)} (${date}).`, date, dateLabel: label, customerText: `${capitalize(onDateLabel(date))} είμαστε κλειστά.` }; // Π.χ. "Τη Δευτέρα 14/12 είμαστε κλειστά."
   } // Τέλος του ελέγχου
@@ -244,9 +254,17 @@ function getAvailableSlots({ date, time }, context) { // Οι ελεύθερες
   return result; // Το αποτέλεσμα
 } // Τέλος της getAvailableSlots
 
+function checkName(name) { // Όνομα πελάτη: μη κενό, έως 60 χαρακτήρες, χωρίς χαρακτήρες ελέγχου· μήνυμα σφάλματος ή null
+  if (typeof name !== "string" || name.trim() === "") return "Λείπει το όνομα του πελάτη."; // Κενό
+  if (INVISIBLE_CHARS.test(name)) return "Το όνομα περιέχει μη επιτρεπτούς χαρακτήρες. Ζήτησε από τον πελάτη να το γράψει ξανά με απλά γράμματα."; // Π.χ. \n, \u0000, αόρατοι χαρακτήρες κατεύθυνσης
+  if ([...name.trim()].length > MAX_NAME_LENGTH) return `Το όνομα είναι πολύ μεγάλο (έως ${MAX_NAME_LENGTH} χαρακτήρες). Ζήτησε από τον πελάτη ένα πιο σύντομο.`; // Μετράμε χαρακτήρες, όχι bytes
+  return null; // Όλα καλά
+} // Τέλος της checkName
+
 function createBooking({ name, service, date, time }, context) { // Ελέγχει και καταχωρεί μια κράτηση
   const business = loadBusiness(); // Φρέσκα στοιχεία επιχείρησης
-  if (typeof name !== "string" || name.trim() === "") return { error: "Λείπει το όνομα του πελάτη." }; // Μη κενό όνομα
+  const nameError = checkName(name); // Όνομα
+  if (nameError) return { error: nameError }; // Σφάλμα ως αποτέλεσμα
 
   const found = findService(service, business); // Η υπηρεσία υπάρχει;
   if (!found) return { error: `Άγνωστη υπηρεσία "${service}". Υπάρχουν: ${business.services.map((s) => s.name).join(", ")}.` }; // Όχι
@@ -266,7 +284,10 @@ function createBooking({ name, service, date, time }, context) { // Ελέγχε
   // Καμία προηγούμενη ανάγνωση «είναι ελεύθερη;»: δοκιμάζουμε απευθείας την εγγραφή και η βάση αρνείται αν η ώρα έχει ενεργή κράτηση
   // (ευρετήριο uniq_active_slot). Έτσι η διαθεσιμότητα ελέγχεται ΠΑΝΤΑ τη στιγμή της εγγραφής, ακόμα και αν γράφουν δύο προγράμματα μαζί.
   const booking = { time: timeText, name: name.trim(), service: found.name }; // Η νέα κράτηση
-  const saved = db.createBooking({ date, ...booking, sessionId: context?.sessionId ?? null }); // INSERT
+  const saved = db.createBooking({ date, ...booking, sessionId: context?.sessionId ?? null, maxPerSession: MAX_BOOKINGS_PER_SESSION }); // Όριο και INSERT σε μία συναλλαγή
+  if (saved.limit) { // Η συζήτηση έχει ήδη 2 επιβεβαιωμένες κρατήσεις
+    return { error: `Όριο ${MAX_BOOKINGS_PER_SESSION} ενεργών κρατήσεων ανά συζήτηση.`, customerText: `Από εδώ μπορείτε να έχετε έως ${MAX_BOOKINGS_PER_SESSION} ενεργά ραντεβού. Για περισσότερα, καλέστε μας στο ${business.phone}.` }; // Έτοιμο κείμενο για τον πελάτη
+  } // Τέλος του ελέγχου
   if (saved.taken) { // Πιασμένη: ΔΕΝ κλείνουμε άλλη ώρα, δίνουμε τις ελεύθερες για να διαλέξει ο πελάτης
     const slots = freeSlots(date, business); // Οι ελεύθερες ώρες της ίδιας μέρας
     return { error: "Η ώρα είναι ήδη κλεισμένη", availableSlots: slots, slotsTable: twoColumns(slots), replyToCustomer: takenReply(slots) }; // Το σφάλμα, οι εναλλακτικές και η έτοιμη απάντηση
@@ -310,8 +331,9 @@ export function runTool(name, args, context = {}) { // Τρέχει ένα tool 
   } else { // Όλα καλά: τρέχει το tool
     try { // Κανένα σφάλμα δεν ρίχνει το πρόγραμμα
       result = TOOLS[name](args, context); // Η κλήση
-    } catch (error) { // Π.χ. χαλασμένο bookings.json
-      result = { error: `Εσωτερικό σφάλμα: ${error.message}` }; // Επιστρέφεται ως αποτέλεσμα
+    } catch (error) { // Π.χ. πρόβλημα στη βάση
+      logError(`tool ${name}`, error); // Οι λεπτομέρειες ΜΟΝΟ στο log, σύντομες και χωρίς κλειδιά
+      result = { error: "Εσωτερικό σφάλμα. Πες στον πελάτη να δοκιμάσει σε λίγο ή να μας τηλεφωνήσει." }; // Στο μοντέλο (και άρα στον πελάτη) τίποτα από τα εσωτερικά του κώδικα
     } // Τέλος του try/catch
   } // Τέλος του ελέγχου
   console.error(`[tool] ${name}(${JSON.stringify(args)}) → ${JSON.stringify(result)}`); // Στο log: όνομα, ορίσματα, αποτέλεσμα

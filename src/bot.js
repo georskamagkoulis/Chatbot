@@ -5,15 +5,17 @@
 import { config } from "./config.js"; // Για το MAX_MESSAGES
 import { callApi } from "./llm.js"; // Η κλήση στον πάροχο
 import { buildSystemPrompt } from "./prompt.js"; // Το system prompt
-import { TOOL_DEFINITIONS, runTool, parseArguments, loadBusiness, todayString } from "./tools.js"; // Τα tools και βοηθητικά
+import { TOOL_DEFINITIONS, runTool, parseArguments, loadBusiness, todayString, nowParts } from "./tools.js"; // Τα tools και βοηθητικά
 import { emptyBooking, trimHistory, updateBooking } from "./memory.js"; // Η κράτηση και το sliding window
 import { buildOptions, isConfirmationQuestion } from "./options.js"; // Τα quick replies, από τα αποτελέσματα των tools
 import { resolveRelativeDates } from "./dates.js"; // «τεταρτη», «αύριο», «16/12» → ακριβής ημερομηνία, από τον κώδικα
 import * as db from "./db.js"; // Μηνύματα και κατάσταση συζητήσεων
+import { logError } from "./log.js"; // Ασφαλές log σφαλμάτων
 
 const MAX_STEPS = 5; // Μέγιστες κλήσεις στο μοντέλο ανά μήνυμα χρήστη
 const ERROR_REPLY = "Συγγνώμη, υπάρχει πρόβλημα αυτή τη στιγμή. Δοκιμάστε ξανά σε λίγο ή καλέστε μας."; // Όταν φταίει ο πάροχος ή κάτι άλλο
-const TOO_MANY_STEPS_REPLY = "Συγγνώμη, δεν κατάφερα να ολοκληρώσω το αίτημα. Μπορείτε να το ξαναπείτε πιο απλά ή να μας καλέσετε;"; // Όταν ξεπεραστεί το MAX_STEPS
+const DAILY_LIMIT_REPLY = "Ο ψηφιακός βοηθός δεν είναι διαθέσιμος για σήμερα. Για ραντεβού ή πληροφορίες καλέστε μας στο τηλέφωνο του καταστήματος."; // Όταν τελειώσει το ημερήσιο όριο κλήσεων
+const TOO_MANY_STEPS_REPLY ="Συγγνώμη, δεν κατάφερα να ολοκληρώσω το αίτημα. Μπορείτε να το ξαναπείτε πιο απλά ή να μας καλέσετε;"; // Όταν ξεπεραστεί το MAX_STEPS
 
 function loadSession(userId) { // Φτιάχνει την εικόνα της συζήτησης για ΑΥΤΟ το μήνυμα, από τη βάση
   const state = db.getSessionState(userId); // { booking, pendingRequest } ή null για νέα συζήτηση
@@ -95,6 +97,11 @@ async function runConversationLoop(session, business, text, dateHints) { // Ο �
   }; // Τέλος της κατάστασης
   const events = []; // Όλα τα tool calls του γύρου ({ name, args, result }), για να φτιαχτούν τα κουμπιά
   for (let step = 1; step <= MAX_STEPS; step++) { // Το πολύ MAX_STEPS κλήσεις
+    if (!db.tryUseLlmCall(nowParts().date, config.maxLlmCallsPerDay)) { // Ημερήσιο όριο κλήσεων (όλοι οι χρήστες μαζί): μετράει ΠΡΙΝ την κλήση
+      console.error(`[bot] Ξεπεράστηκε το MAX_LLM_CALLS_PER_DAY = ${config.maxLlmCallsPerDay}· απάντηση χωρίς μοντέλο`); // Στο log
+      record(session, { role: "assistant", content: DAILY_LIMIT_REPLY }); // Στο ιστορικό
+      return result(DAILY_LIMIT_REPLY); // Σταθερό μήνυμα, καμία κλήση στο LLM
+    } // Τέλος του ελέγχου
     const messages = messagesToSend(session, business, text); // Τα μηνύματα αυτής της κλήσης
     const reply = await callApi({ messages, tools: TOOL_DEFINITIONS }); // Κλήση στο μοντέλο
     const toolCalls = reply.tool_calls ?? []; // Τα tools που ζήτησε (αν ζήτησε)
@@ -150,7 +157,7 @@ export async function handleMessage(userId, text) { // Η μόνη συνάρτ�
     const dateHints = dates.mentions.filter((m) => m.date); // Οι ημέρες που είπε ο πελάτης, για τον έλεγχο στα tools
     return await runConversationLoop(session, business, text, dateHints); // Ο βρόχος tools
   } catch (error) { // Σφάλμα παρόχου, χαλασμένο business.json κ.λπ.
-    console.error(`[bot] Σφάλμα: ${error.message}`); // Στο log (το πλήρες σφάλμα του παρόχου το έχει ήδη τυπώσει το llm.js)
+    logError("bot", error); // Στο log, σύντομα (ο πελάτης παίρνει μόνο το γενικό ERROR_REPLY)
     record(session, { role: "assistant", content: ERROR_REPLY }); // Μένει στο ιστορικό, ώστε το μοντέλο να ξέρει τι έγινε (π.χ. αν η κράτηση είχε ήδη γραφτεί)
     return result(ERROR_REPLY); // Ευγενικό μήνυμα, χωρίς κουμπιά
   } finally { // Σε κάθε περίπτωση

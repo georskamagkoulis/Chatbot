@@ -14,22 +14,55 @@ export const db = new Database(config.dbPath); // Ανοίγει (ή δημιο�
 db.pragma("journal_mode = WAL"); // WAL: οι αναγνώσεις δεν μπλοκάρουν τις εγγραφές και το αρχείο αντέχει σε απότομο κλείσιμο
 db.pragma("busy_timeout = 5000"); // Αν άλλο πρόγραμμα (π.χ. το script εισαγωγής) γράφει, περιμένει έως 5" αντί να αποτύχει αμέσως
 
-db.exec(`
+const CREATE_BOOKINGS = `
   CREATE TABLE IF NOT EXISTS bookings (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     date        TEXT NOT NULL,                     -- "YYYY-MM-DD"
     time        TEXT NOT NULL,                     -- "HH:MM"
     name        TEXT NOT NULL,
     service     TEXT NOT NULL,
-    status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'cancelled')),
+    status      TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'cancelled')),
     session_id  TEXT,                              -- Ποια συζήτηση την έκλεισε (NULL για όσες εισήχθησαν από το bookings.json)
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
     cancelled_at TEXT
+  );`; // Ο πίνακας κρατήσεων (χρειάζεται και στη μετατροπή παρακάτω)
+
+db.exec(CREATE_BOOKINGS); // Νέα βάση: δημιουργείται εδώ. Υπάρχουσα: μένει ως έχει
+
+function migrateActiveToConfirmed() { // Βάσεις από την προηγούμενη έκδοση είχαν status 'active'· τις μετατρέπει σε 'confirmed' μία φορά
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'bookings'").get(); // Ο ορισμός του πίνακα
+  if (!row.sql.includes("'active'")) return; // Ήδη στη νέα μορφή
+  db.transaction(() => { // Όλα ή τίποτα: αν κάτι αποτύχει, η βάση μένει όπως ήταν
+    db.exec("DROP INDEX IF EXISTS uniq_active_slot; ALTER TABLE bookings RENAME TO bookings_old;"); // Ο παλιός πίνακας στην άκρη
+    db.exec(CREATE_BOOKINGS); // Ο νέος, με CHECK για 'confirmed' (το CHECK δεν αλλάζει αλλιώς στη SQLite)
+    db.exec(`INSERT INTO bookings (id, date, time, name, service, status, session_id, created_at, cancelled_at)
+             SELECT id, date, time, name, service, CASE status WHEN 'active' THEN 'confirmed' ELSE status END, session_id, created_at, cancelled_at
+             FROM bookings_old;
+             DROP TABLE bookings_old;`); // Αντιγραφή με τα ίδια id και διαγραφή του παλιού
+  })(); // Εκτέλεση της συναλλαγής
+  console.error("[db] Οι κρατήσεις μετατράπηκαν από status 'active' σε 'confirmed'"); // Στο log
+} // Τέλος της migrateActiveToConfirmed
+migrateActiveToConfirmed(); // Τρέχει σε κάθε εκκίνηση, αλλά κάνει κάτι μόνο την πρώτη φορά
+
+db.exec(`
+  -- Μερικό μοναδικό ευρετήριο: ΜΙΑ επιβεβαιωμένη κράτηση ανά ημερομηνία και ώρα.
+  -- Οι ακυρωμένες δεν μετράνε, οπότε μια ακυρωμένη ώρα μπορεί να ξανακλειστεί.
+  CREATE UNIQUE INDEX IF NOT EXISTS uniq_active_slot ON bookings(date, time) WHERE status = 'confirmed';
+  CREATE INDEX IF NOT EXISTS idx_bookings_session ON bookings(session_id, status);
+
+  -- Ημερήσιος μετρητής κλήσεων στο μοντέλο (ένας για όλους τους χρήστες), για να μη φύγει ο λογαριασμός στα ύψη
+  CREATE TABLE IF NOT EXISTS llm_usage (
+    day   TEXT PRIMARY KEY,                        -- "YYYY-MM-DD" στη ζώνη ώρας του .env
+    calls INTEGER NOT NULL DEFAULT 0
   );
 
-  -- Μερικό μοναδικό ευρετήριο: ΜΙΑ ενεργή κράτηση ανά ημερομηνία και ώρα.
-  -- Οι ακυρωμένες δεν μετράνε, οπότε μια ακυρωμένη ώρα μπορεί να ξανακλειστεί.
-  CREATE UNIQUE INDEX IF NOT EXISTS uniq_active_slot ON bookings(date, time) WHERE status = 'active';
+  -- Μηνύματα ανά συζήτηση ανά ημέρα (ξεχωριστός πίνακας: το /reset σβήνει τα μηνύματα, ΟΧΙ τον μετρητή)
+  CREATE TABLE IF NOT EXISTS session_usage (
+    session_id TEXT NOT NULL,
+    day        TEXT NOT NULL,                      -- "YYYY-MM-DD" στη ζώνη ώρας του .env
+    messages   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (session_id, day)
+  );
 
   CREATE TABLE IF NOT EXISTS sessions (
     id          TEXT PRIMARY KEY,                  -- Το sessionId του widget ή του terminal
@@ -52,9 +85,16 @@ db.exec(`
 // ---------- 2) Τα prepared statements (μεταγλωττίζονται μία φορά, ξαναχρησιμοποιούνται) ----------
 
 const sql = {
-  bookedTimes: db.prepare("SELECT time FROM bookings WHERE date = ? AND status = 'active' ORDER BY time"),
+  bookedTimes: db.prepare("SELECT time FROM bookings WHERE date = ? AND status = 'confirmed' ORDER BY time"),
   insertBooking: db.prepare("INSERT INTO bookings (date, time, name, service, session_id) VALUES (?, ?, ?, ?, ?)"),
-  cancelBooking: db.prepare("UPDATE bookings SET status = 'cancelled', cancelled_at = datetime('now') WHERE id = ? AND status = 'active'"),
+  countSessionBookings: db.prepare("SELECT COUNT(*) AS n FROM bookings WHERE session_id = ? AND status = 'confirmed'"),
+  cancelBooking: db.prepare("UPDATE bookings SET status = 'cancelled', cancelled_at = datetime('now') WHERE id = ? AND session_id = ? AND status = 'confirmed'"),
+  llmCalls: db.prepare("SELECT calls FROM llm_usage WHERE day = ?"),
+  addLlmCall: db.prepare("INSERT INTO llm_usage (day, calls) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET calls = calls + 1"),
+  sessionMessages: db.prepare("SELECT messages FROM session_usage WHERE session_id = ? AND day = ?"),
+  addSessionMessage: db.prepare("INSERT INTO session_usage (session_id, day, messages) VALUES (?, ?, 1) ON CONFLICT(session_id, day) DO UPDATE SET messages = messages + 1"),
+  deleteOldUsage: db.prepare("DELETE FROM session_usage WHERE day < date('now', ?)"),
+  deleteOldLlmUsage: db.prepare("DELETE FROM llm_usage WHERE day < date('now', ?)"),
   insertMessage: db.prepare("INSERT INTO messages (session_id, role, content, tool_calls, tool_call_id) VALUES (?, ?, ?, ?, ?)"),
   recentMessages: db.prepare("SELECT role, content, tool_calls, tool_call_id FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT ?"),
   history: db.prepare(`SELECT role, content FROM messages
@@ -73,23 +113,52 @@ const sql = {
 
 // ---------- 3) Κρατήσεις ----------
 
-export function getBookedTimes(date) { // Οι πιασμένες ώρες μιας μέρας, π.χ. ["12:00", "19:00"] (μόνο ενεργές κρατήσεις)
+export function getBookedTimes(date) { // Οι πιασμένες ώρες μιας μέρας, π.χ. ["12:00", "19:00"] (μόνο επιβεβαιωμένες κρατήσεις)
   return sql.bookedTimes.all(date).map((row) => row.time); // Κάθε γραμμή είναι { time }
 } // Τέλος της getBookedTimes
 
-export function createBooking({ date, time, name, service, sessionId = null }) { // Γράφει κράτηση· επιστρέφει { ok: true, id } ή { ok: false, taken: true }
-  try { // ΔΕΝ ελέγχουμε πρώτα αν είναι ελεύθερη: το αφήνουμε στη βάση, που το κάνει ατομικά (ακόμα και με δύο προγράμματα ταυτόχρονα)
+export function countSessionBookings(sessionId) { // Πόσες επιβεβαιωμένες κρατήσεις έχει μια συζήτηση
+  return sql.countSessionBookings.get(sessionId).n; // Αριθμός
+} // Τέλος της countSessionBookings
+
+// Γράφει κράτηση· επιστρέφει { ok: true, id }, { ok: false, taken: true } ή { ok: false, limit: true }.
+// maxPerSession: πόσες επιβεβαιωμένες κρατήσεις επιτρέπονται στην ίδια συζήτηση (null = χωρίς όριο, π.χ. στο script εισαγωγής).
+// Μέτρηση και INSERT μέσα σε ΜΙΑ συναλλαγή: δύο ταυτόχρονα αιτήματα της ίδιας συζήτησης δεν περνούν και τα δύο το όριο.
+export const createBooking = db.transaction(({ date, time, name, service, sessionId = null, maxPerSession = null }) => {
+  if (sessionId !== null && maxPerSession !== null && countSessionBookings(sessionId) >= maxPerSession) return { ok: false, limit: true }; // Έφτασε το όριο
+  try { // ΔΕΝ ελέγχουμε πρώτα αν η ώρα είναι ελεύθερη: το αφήνουμε στη βάση, που το κάνει ατομικά (ακόμα και με δύο προγράμματα ταυτόχρονα)
     const info = sql.insertBooking.run(date, time, name, service, sessionId); // Η εγγραφή
     return { ok: true, id: Number(info.lastInsertRowid) }; // Το id της νέας κράτησης
   } catch (error) { // Η βάση αρνήθηκε την εγγραφή
-    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") return { ok: false, taken: true }; // Το uniq_active_slot: υπάρχει ήδη ενεργή κράτηση εκείνη την ώρα
+    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") return { ok: false, taken: true }; // Το uniq_active_slot: υπάρχει ήδη επιβεβαιωμένη κράτηση εκείνη την ώρα
     throw error; // Οποιοδήποτε άλλο σφάλμα (π.χ. χαλασμένος δίσκος) δεν είναι «πιασμένη ώρα»: το αφήνουμε να φανεί
   } // Τέλος του try/catch
-} // Τέλος της createBooking
+}); // Τέλος της createBooking
 
-export function cancelBooking(id) { // Ακυρώνει (δεν σβήνει) μια κράτηση· επιστρέφει true αν ακυρώθηκε τώρα
-  return sql.cancelBooking.run(id).changes === 1; // 0 αλλαγές = δεν υπάρχει ή ήταν ήδη ακυρωμένη
+export function cancelBooking(id, sessionId) { // Ακυρώνει (δεν σβήνει) κράτηση ΜΟΝΟ της ίδιας συζήτησης· true αν ακυρώθηκε τώρα
+  const info = sql.cancelBooking.run(id, sessionId); // WHERE id AND session_id AND status = 'confirmed': ξένη ή ήδη ακυρωμένη δεν αγγίζεται
+  return info.changes === 1; // Ακριβώς μία γραμμή = επιτυχία· 0 = δεν υπάρχει, είναι άλλου, ή ήταν ήδη ακυρωμένη
 } // Τέλος της cancelBooking
+
+// ---------- 3β) Ημερήσιο όριο κλήσεων στο μοντέλο ----------
+
+export const tryUseLlmCall = db.transaction((day, maxPerDay) => { // Αν υπάρχει περιθώριο, μετράει μία κλήση και επιστρέφει true· αλλιώς false
+  const used = sql.llmCalls.get(day)?.calls ?? 0; // Πόσες έγιναν σήμερα
+  if (used >= maxPerDay) return false; // Τέλος για σήμερα
+  sql.addLlmCall.run(day); // +1 (ανάγνωση και αύξηση στην ίδια συναλλαγή: δεν «χάνονται» μετρήσεις)
+  return true; // Επιτρέπεται
+}); // Τέλος της tryUseLlmCall
+
+export const tryUseSessionMessage = db.transaction((sessionId, day, maxPerDay) => { // Ίδια λογική με το tryUseLlmCall, ανά συζήτηση
+  const used = sql.sessionMessages.get(sessionId, day)?.messages ?? 0; // Πόσα μηνύματα έστειλε σήμερα αυτή η συζήτηση
+  if (used >= maxPerDay) return false; // Τέλος για σήμερα
+  sql.addSessionMessage.run(sessionId, day); // +1
+  return true; // Επιτρέπεται
+}); // Τέλος της tryUseSessionMessage
+
+export function getLlmCalls(day) { // Πόσες κλήσεις έγιναν μια μέρα (για log και τεστ)
+  return sql.llmCalls.get(day)?.calls ?? 0; // 0 αν καμία
+} // Τέλος της getLlmCalls
 
 // ---------- 4) Μηνύματα ----------
 
@@ -153,6 +222,8 @@ export const deleteOldData = db.transaction((days) => { // Σβήνει μηνύ
   const age = `-${days} days`; // Η μορφή που καταλαβαίνει το datetime('now', ...) της SQLite, π.χ. "-30 days"
   const messages = sql.deleteOldMessages.run(age).changes; // Τα παλιά μηνύματα
   const sessions = sql.deleteOldSessions.run(age).changes; // Οι συζητήσεις που δεν «μίλησαν» τόσες μέρες
+  sql.deleteOldUsage.run(age); // Και οι παλιοί μετρητές (δεν χρειάζονται μετά την ημέρα τους)
+  sql.deleteOldLlmUsage.run(age); // Το ίδιο για τις κλήσεις στο μοντέλο
   return { messages, sessions }; // Για το log
 }); // Τέλος της deleteOldData. Οι κρατήσεις ΔΕΝ σβήνονται: είναι στοιχεία του μαγαζιού, όχι συζητήσεις
 

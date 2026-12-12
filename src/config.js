@@ -54,6 +54,30 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) fail("Το PORT στο 
 const retentionDays = readNumber("RETENTION_DAYS", 30); // Πόσες μέρες κρατάμε τα μηνύματα των συζητήσεων
 if (!Number.isInteger(retentionDays) || retentionDays < 1) fail("Το RETENTION_DAYS στο .env πρέπει να είναι θετικός ακέραιος"); // Π.χ. 0 θα έσβηνε τα πάντα
 
+function readPositiveInt(name, fallback) { // Θετικός ακέραιος με προεπιλογή (για όρια και μετρητές)
+  const value = readNumber(name, fallback); // Αριθμός ή προεπιλογή
+  if (!Number.isInteger(value) || value < 1) fail(`Το ${name} στο .env πρέπει να είναι θετικός ακέραιος`); // Π.χ. 0 ή 2.5
+  return value; // Ο αριθμός
+} // Τέλος της readPositiveInt
+
+const rateLimitPerMin = readPositiveInt("RATE_LIMIT_PER_MIN", 20); // Αιτήματα στο /chat ανά IP ανά λεπτό
+const maxMessagesPerSessionDay = readPositiveInt("MAX_MESSAGES_PER_SESSION_DAY", 100); // Μηνύματα ανά sessionId ανά 24ωρο
+const maxLlmCallsPerDay = readPositiveInt("MAX_LLM_CALLS_PER_DAY", 1000); // Συνολικές κλήσεις στο μοντέλο ανά ημέρα (όλοι οι χρήστες μαζί)
+const maxTokens = readPositiveInt("MAX_TOKENS", 300); // Μέγιστο μήκος κάθε απάντησης του μοντέλου (tokens)
+
+// TRUST_PROXY: χρειάζεται ΜΟΝΟ όταν ο server τρέχει πίσω από reverse proxy (Nginx, Render, Railway, Cloudflare κ.λπ.).
+// Τότε όλα τα αιτήματα έρχονται από την IP του proxy, και η πραγματική IP του επισκέπτη είναι στην κεφαλίδα X-Forwarded-For.
+// Χωρίς proxy ΜΗΝ το ενεργοποιείς: οποιοσδήποτε θα έστελνε ψεύτικο X-Forwarded-For και θα παρέκαμπτε το όριο ανά IP.
+// Τιμές: κενό/false = απενεργοποιημένο (προεπιλογή), 1 = ένας proxy μπροστά (το συνηθισμένο), ή λίστα IP/subnet των proxy.
+function readTrustProxy() { // Μετατρέπει το TRUST_PROXY στη μορφή που περιμένει το Express
+  const text = readText("TRUST_PROXY"); // Το κείμενο
+  if (text === "" || text.toLowerCase() === "false") return false; // Απενεργοποιημένο
+  if (/^\d+$/.test(text)) return Number(text); // Πλήθος proxy μπροστά από τον server
+  if (text.toLowerCase() === "true") fail("Το TRUST_PROXY=true εμπιστεύεται ΚΑΘΕ X-Forwarded-For. Βάλε 1 (έναν proxy) ή τις IP των proxy σου."); // Επικίνδυνο: όποιος θέλει αλλάζει την IP του
+  return text; // Π.χ. "loopback" ή "10.0.0.1, 10.0.0.2"
+} // Τέλος της readTrustProxy
+const trustProxy = readTrustProxy(); // Η ρύθμιση
+
 const dbPath = readText("DB_PATH") || fileURLToPath(new URL("../data/chatbot.db", import.meta.url)); // Το αρχείο της βάσης (σχετική διαδρομή = από τον φάκελο που τρέχεις)
 
 const allowedOrigins = readText("ALLOWED_ORIGINS") // Π.χ. "http://localhost:5173, https://mysite.gr"
@@ -74,4 +98,9 @@ export const config = { // Όλες οι ρυθμίσεις σε ένα σημε
   businessFile: new URL("../data/business.json", import.meta.url), // Τα στοιχεία της επιχείρησης
   dbPath, // Η βάση SQLite (κρατήσεις, μηνύματα, συζητήσεις). Τα τεστ βάζουν εδώ προσωρινό αρχείο
   retentionDays, // Μετά από τόσες μέρες τα μηνύματα σβήνονται
+  rateLimitPerMin, // Όριο αιτημάτων ανά IP ανά λεπτό
+  maxMessagesPerSessionDay, // Όριο μηνυμάτων ανά συζήτηση ανά 24ωρο
+  maxLlmCallsPerDay, // Συνολικό ημερήσιο όριο κλήσεων στο μοντέλο
+  maxTokens, // max_tokens σε κάθε κλήση
+  trustProxy, // false, αριθμός proxy ή λίστα IP
 }; // Τέλος των ρυθμίσεων
