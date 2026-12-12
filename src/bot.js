@@ -45,8 +45,23 @@ function messagesToSend(session, business, text, turnStart) { // Τι στέλν
   return [system, ...earlier, ...currentTurn]; // Όλα μαζί
 } // Τέλος της messagesToSend
 
+const TAKEN_ERROR = "Η ώρα είναι ήδη κλεισμένη"; // Το σφάλμα του createBooking όταν η ώρα είναι πιασμένη
+const SWITCH_BLOCKED = { error: "Δεν επιτρέπεται να κλείσεις άλλη ώρα χωρίς να τη διαλέξει ο πελάτης. Δείξε του το slotsTable και περίμενε την απάντησή του." }; // Απάντηση όταν μπλοκάρουμε
+
+function runToolCall(call, args, turn) { // Τρέχει ένα tool, αλλά δεν αφήνει το μοντέλο να κλείσει ΑΛΛΗ ώρα αφού η ζητούμενη βρέθηκε κλεισμένη
+  const name = call.function.name; // Το όνομα του tool
+  if (name === "createBooking" && turn.takenTime !== null && args?.time !== turn.takenTime) { // Στον ίδιο γύρο, μετά από «κλεισμένη», με άλλη ώρα
+    console.error(`[tool] ${name}(${JSON.stringify(args)}) → ΜΠΛΟΚΑΡΙΣΤΗΚΕ: ο πελάτης δεν διάλεξε αυτή την ώρα`); // Στο log
+    return SWITCH_BLOCKED; // Δεν τρέχει καθόλου το createBooking
+  } // Τέλος του ελέγχου
+  const result = runTool(name, args); // Κανονική εκτέλεση (τυπώνεται και στο log)
+  if (name === "createBooking" && result.error === TAKEN_ERROR) turn.takenTime = args?.time ?? null; // Θυμάται ποια ώρα βρέθηκε κλεισμένη
+  return result; // Το αποτέλεσμα
+} // Τέλος της runToolCall
+
 async function runConversationLoop(session, business, text) { // Ο βρόχος tools: ρωτά το μοντέλο μέχρι να δώσει τελική απάντηση
   const turnStart = session.messages.length - 1; // Η θέση του μηνύματος του χρήστη σε αυτόν τον γύρο
+  const turn = { takenTime: null }; // Κατάσταση ΜΟΝΟ αυτού του γύρου: ποια ζητούμενη ώρα βρέθηκε κλεισμένη
   for (let step = 1; step <= MAX_STEPS; step++) { // Το πολύ MAX_STEPS κλήσεις
     const messages = messagesToSend(session, business, text, turnStart); // Τα μηνύματα αυτής της κλήσης
     const reply = await callApi({ messages, tools: TOOL_DEFINITIONS }); // Κλήση στο μοντέλο
@@ -59,12 +74,19 @@ async function runConversationLoop(session, business, text) { // Ο βρόχος
     } // Τέλος του ελέγχου
 
     session.messages.push({ role: "assistant", content: reply.content ?? null, tool_calls: toolCalls }); // Το αίτημα του μοντέλου. content: null, ποτέ undefined
+    let fixedReply = null; // Έτοιμη απάντηση από κάποιο tool (π.χ. «Η ώρα είναι κλεισμένη»)
     for (const call of toolCalls) { // Κάθε tool που ζητήθηκε
       const args = parseArguments(call.function.arguments); // Κείμενο JSON → αντικείμενο (ή null)
-      const result = runTool(call.function.name, args); // Το τρέχει (και το τυπώνει στο log)
+      const result = runToolCall(call, args, turn); // Το τρέχει (και το τυπώνει στο log), με τον έλεγχο «όχι άλλη ώρα»
       applyToolResult(session, call.function.name, args, result); // Ενημερώνει τη μνήμη
       session.messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) }); // Το αποτέλεσμα πίσω στο μοντέλο
+      if (typeof result.replyToCustomer === "string") fixedReply = result.replyToCustomer; // Το κρατά για μετά: πρώτα πρέπει να απαντηθούν ΟΛΑ τα tool_calls
     } // Τέλος του βρόχου των tools
+
+    if (fixedReply !== null) { // Ο κώδικας έχει ήδη την ακριβή απάντηση: δεν τη δίνουμε στο μοντέλο να την ξαναγράψει
+      session.messages.push({ role: "assistant", content: fixedReply }); // Στο ιστορικό, ώστε το μοντέλο να ξέρει τι είδε ο πελάτης
+      return fixedReply; // Ο γύρος τελειώνει εδώ: καμία άλλη ώρα δεν μπορεί να κλειστεί πριν διαλέξει ο πελάτης
+    } // Τέλος του ελέγχου
   } // Τέλος του βρόχου των βημάτων
 
   console.error(`[bot] Ξεπεράστηκε το MAX_STEPS = ${MAX_STEPS}`); // Στο log

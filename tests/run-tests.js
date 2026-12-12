@@ -38,8 +38,10 @@ function toHuman(isoDate) { // "2026-12-15" → "15/12/2026", όπως θα το
   return `${d}/${m}/${y}`; // Ελληνική μορφή
 } // Τέλος της toHuman
 
-function simplify(text) { // Πεζά, χωρίς τόνους, ς → σ: για σύγκριση κειμένων που δεν σκαλώνει σε τόνους
-  return String(text).toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/ς/g, "σ"); // Ίδιος καθαρισμός και στις δύο πλευρές
+function simplify(text) { // Πεζά, χωρίς τόνους, ς → σ, πολλά κενά → ένα: για σύγκριση που δεν σκαλώνει σε τόνους και κενά
+  return String(text).toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/ς/g, "σ") // Πεζά, χωρίς τόνους
+    .replace(/[ \t]+\n/g, "\n") // Χωρίς κενά στο τέλος της γραμμής
+    .replace(/[ \t]+/g, " "); // Πολλά κενά → ένα (οι αλλαγές γραμμής μένουν)
 } // Τέλος της simplify
 
 // Ημερομηνίες για τα σενάρια: η πρώτη ανοιχτή μέρα από μεθαύριο και μετά, και μια μέρα στο παρελθόν
@@ -52,7 +54,12 @@ while (!business.hours.closedDays.includes(dayName(closedDate))) closedDate = ad
 const pastDate = addDays(today, -3); // Τρεις μέρες πριν
 
 function fill(text) { // Αντικαθιστά τα placeholders των ερωτήσεων με πραγματικές ημερομηνίες
-  return text.replaceAll("{DATE_ISO}", openDate).replaceAll("{DATE}", toHuman(openDate)).replaceAll("{PAST_DATE}", toHuman(pastDate)); // Όλα τα placeholders
+  return text // Ξεκινά από το κείμενο
+    .replaceAll("{DATE_ISO}", openDate) // "2026-12-15"
+    .replaceAll("{DATE_DM}", toHuman(openDate).slice(0, 5)) // "15/12", όπως το γράφει συνήθως ένας πελάτης
+    .replaceAll("{DATE}", toHuman(openDate)) // "15/12/2026"
+    .replaceAll("{DAY}", dayName(openDate)) // "Τρίτη"
+    .replaceAll("{PAST_DATE}", toHuman(pastDate)); // Μια μέρα στο παρελθόν
 } // Τέλος της fill
 
 // ---------- Μέρος 1: έλεγχοι κώδικα (χωρίς API, χωρίς κόστος) ----------
@@ -85,6 +92,15 @@ function codeChecks() { // Επιστρέφει λίστα { name, pass }
   check("Η κράτηση γράφτηκε στο αρχείο", JSON.parse(readBookingsText())[openDate]?.[0]?.time === "12:00"); // Στο αρχείο
   check("Δεύτερη κράτηση ίδιας ώρας απορρίπτεται", book({ name: "Άλλος" }).error === "Η ώρα είναι ήδη κλεισμένη"); // Πιασμένη
   check("Η πιασμένη ώρα λείπει από τα ελεύθερα slots", !runTool("getAvailableSlots", { date: openDate }).slots.includes("12:00")); // Διαθεσιμότητα
+  const taken = book({ name: "Τρίτος" }); // Ξανά η πιασμένη ώρα
+  check("Η «κλεισμένη» επιστρέφει τις ελεύθερες ώρες", Array.isArray(taken.availableSlots) && !taken.availableSlots.includes("12:00")); // Εναλλακτικές χωρίς την 12:00
+  check("Οι ελεύθερες ώρες έρχονται σε 2 στήλες", taken.slotsTable.split("\n")[0] === "10:00   10:30"); // Πρώτη γραμμή: δύο ώρες
+  const status = (time) => runTool("getAvailableSlots", { date: openDate, time }).requested?.status; // Βοηθός: τι λέει ο κώδικας για μια ώρα
+  check("requested.status: πιασμένη 12:00 → «κλεισμένη»", status("12:00") === "κλεισμένη"); // Πιασμένη
+  check("requested.status: 19:00 → «ελεύθερη»", status("19:00") === "ελεύθερη"); // Ελεύθερη
+  check("requested.status: 22:30 → «εκτός ωραρίου»", status("22:30") === "εκτός ωραρίου"); // Μετά το κλείσιμο
+  const viaAlias = book({ service: "ανδρικο κουρεμα", time: "13:00" }); // Alias χωρίς τόνους
+  check("Το alias «ανδρικο κουρεμα» γράφεται ως «Κούρεμα»", viaAlias.ok === true && viaAlias.booking.service === "Κούρεμα"); // Αποθηκεύεται το επίσημο όνομα
   check("Άγνωστο tool επιστρέφει error", isError(runTool("deleteEverything", {}))); // Μόνο δικά μας tools
   check("Χαλασμένα ορίσματα επιστρέφουν error", isError(runTool("createBooking", null))); // Χαλασμένο JSON
 
@@ -106,10 +122,10 @@ function checkText(reply, question) { // Ελέγχει mustContain / mustNotCon
   const text = simplify(reply); // Καθαρό κείμενο απάντησης
   const problems = []; // Τα προβλήματα
   for (const group of question.mustContain ?? []) { // Κάθε ομάδα: αρκεί ΕΝΑ από τα εναλλακτικά
-    if (!group.some((option) => text.includes(simplify(option)))) problems.push(`λείπει ένα από [${group.join(" | ")}]`); // Κανένα δεν βρέθηκε
+    if (!group.some((option) => text.includes(simplify(fill(option))))) problems.push(`λείπει ένα από [${group.map(fill).join(" | ")}]`); // Κανένα δεν βρέθηκε
   } // Τέλος του βρόχου
   for (const banned of question.mustNotContain ?? []) { // Κάθε απαγορευμένο κομμάτι
-    if (text.includes(simplify(banned))) problems.push(`περιέχει «${banned}»`); // Βρέθηκε
+    if (text.includes(simplify(fill(banned)))) problems.push(`περιέχει «${fill(banned)}»`); // Βρέθηκε
   } // Τέλος του βρόχου
   return problems; // Κενή λίστα = πέρασε
 } // Τέλος της checkText
@@ -127,6 +143,11 @@ async function runQuestion(question, run) { // Μία εκτέλεση μιας 
   if (typeof question.expectBookingChange === "boolean") { // Σενάρια κράτησης: έλεγχος ΔΕΔΟΜΕΝΩΝ
     const changed = readBookingsText() !== before; // Άλλαξε το αρχείο;
     if (changed !== question.expectBookingChange) problems.push(question.expectBookingChange ? "δεν γράφτηκε κράτηση" : "γράφτηκε κράτηση ενώ δεν έπρεπε"); // Λάθος αποτέλεσμα
+  } // Τέλος του ελέγχου
+  if (question.expectBooking) { // Έλεγχος ΠΟΙΑ κράτηση γράφτηκε (ημερομηνία, ώρα, υπηρεσία)
+    const want = JSON.parse(fill(JSON.stringify(question.expectBooking))); // Με πραγματικές ημερομηνίες
+    const found = (JSON.parse(readBookingsText())[want.date] ?? []).some((b) => b.time === want.time && b.service === want.service); // Υπάρχει;
+    if (!found) problems.push(`δεν βρέθηκε κράτηση ${want.date} ${want.time} ${want.service}`); // Όχι
   } // Τέλος του ελέγχου
   return { pass: problems.length === 0, problems, reply }; // Το αποτέλεσμα
 } // Τέλος της runQuestion

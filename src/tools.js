@@ -12,11 +12,14 @@ export const TOOL_DEFINITIONS = [ // Στέλνονται στο πεδίο "too
     type: "function", // Είδος: συνάρτηση
     function: { // Περιγραφή
       name: "getAvailableSlots", // Όνομα
-      description: "Επιστρέφει τις ελεύθερες ώρες ραντεβού για μια ημερομηνία.", // Τι κάνει
+      description: "Επιστρέφει τις ελεύθερες ώρες μιας ημερομηνίας. Αν δοθεί και time, το requested.status λέει αν αυτή η ώρα είναι ελεύθερη, κλεισμένη ή εκτός ωραρίου.", // Τι κάνει
       parameters: { // JSON Schema των ορισμάτων
         type: "object", // Τα ορίσματα είναι αντικείμενο
-        properties: { date: { type: "string", description: "Ημερομηνία YYYY-MM-DD" } }, // Μόνο η ημερομηνία
-        required: ["date"], // Υποχρεωτική
+        properties: { // Τα πεδία
+          date: { type: "string", description: "Ημερομηνία YYYY-MM-DD" }, // Η ημερομηνία
+          time: { type: "string", description: "Προαιρετικό: η ώρα που ζήτησε ο πελάτης, HH:MM" }, // Η ώρα, αν την είπε
+        }, // Τέλος των πεδίων
+        required: ["date"], // Μόνο η ημερομηνία είναι υποχρεωτική
       }, // Τέλος του schema
     }, // Τέλος της περιγραφής
   }, // Τέλος του tool
@@ -29,9 +32,9 @@ export const TOOL_DEFINITIONS = [ // Στέλνονται στο πεδίο "too
         type: "object", // Αντικείμενο
         properties: { // Τα πεδία
           name: { type: "string", description: "Όνομα πελάτη" }, // Όνομα
-          service: { type: "string", description: "Υπηρεσία, ακριβώς όπως στη λίστα" }, // Υπηρεσία
+          service: { type: "string", description: "Το επίσημο όνομα της υπηρεσίας από τη λίστα (όχι το alias)" }, // Υπηρεσία
           date: { type: "string", description: "Ημερομηνία YYYY-MM-DD" }, // Ημερομηνία
-          time: { type: "string", description: "Ώρα HH:MM" }, // Ώρα
+          time: { type: "string", description: "Η ώρα που ζήτησε ο πελάτης, HH:MM. Ποτέ άλλη ώρα χωρίς να τη διαλέξει ο ίδιος." }, // Ώρα
         }, // Τέλος των πεδίων
         required: ["name", "service", "date", "time"], // Όλα υποχρεωτικά
       }, // Τέλος του schema
@@ -156,23 +159,58 @@ function checkDate(date, business) { // Έγκυρη, όχι στο παρελθ
   return null; // Όλα καλά
 } // Τέλος της checkDate
 
-function findService(service, business) { // Βρίσκει την υπηρεσία, χωρίς να μετράνε κεφαλαία και κενά στις άκρες
-  const wanted = String(service ?? "").trim().toLowerCase(); // Αυτό που έστειλε το μοντέλο
-  return business.services.find((s) => s.name.toLowerCase() === wanted) ?? null; // Η υπηρεσία ή null
+function simplifyName(text) { // Για σύγκριση ονομάτων: πεζά, χωρίς τόνους, ς → σ, ένα κενό ανάμεσα στις λέξεις
+  return String(text ?? "").toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/ς/g, "σ").replace(/\s+/g, " ").trim(); // «Ανδρικό  Κούρεμα» → «ανδρικο κουρεμα»
+} // Τέλος της simplifyName
+
+function findService(service, business) { // Βρίσκει την υπηρεσία από το όνομά της ή από κάποιο alias της
+  const wanted = simplifyName(service); // Αυτό που έστειλε το μοντέλο, καθαρισμένο
+  return business.services.find((s) => // Ψάχνει την πρώτη υπηρεσία που ταιριάζει
+    [s.name, ...(s.aliases ?? [])].some((name) => simplifyName(name) === wanted) // Το επίσημο όνομα ή κάποιο alias
+  ) ?? null; // Η υπηρεσία ή null
 } // Τέλος της findService
+
+function freeSlots(date, business, bookings) { // Οι ελεύθερες ώρες μιας μέρας (χωρίς τις πιασμένες και όσες πέρασαν σήμερα)
+  const taken = (bookings[date] ?? []).map((b) => b.time); // Οι πιασμένες ώρες
+  const now = nowParts(); // Η τρέχουσα στιγμή
+  return slotTimes(business) // Όλες οι ώρες του ωραρίου
+    .filter((time) => !taken.includes(time)) // Χωρίς τις πιασμένες
+    .filter((time) => date !== now.date || toMinutes(time) > now.minutes); // Σήμερα: μόνο όσες δεν έχουν περάσει
+} // Τέλος της freeSlots
+
+const TAKEN_MESSAGE = "Η ώρα είναι κλεισμένη. Διαλέξτε άλλη:"; // Το ακριβές κείμενο προς τον πελάτη όταν η ώρα είναι πιασμένη
+
+function takenReply(slots) { // Το έτοιμο μήνυμα για τον πελάτη: το κείμενο και από κάτω οι ελεύθερες ώρες σε 2 στήλες
+  return `${TAKEN_MESSAGE}\n${twoColumns(slots)}`; // Το φτιάχνει ο κώδικας, ώστε να βγαίνει πάντα ίδιο
+} // Τέλος της takenReply
+
+export function twoColumns(slots) { // Οι ώρες σε 2 στήλες, έτοιμες για τον πελάτη: "10:00   10:30\n11:00   11:30"
+  const rows = []; // Οι γραμμές
+  for (let i = 0; i < slots.length; i += 2) { // Δύο ώρες ανά γραμμή
+    rows.push(slots[i + 1] ? `${slots[i]}   ${slots[i + 1]}` : slots[i]); // Αν περισσεύει μία, μπαίνει μόνη της
+  } // Τέλος του βρόχου
+  return rows.join("\n"); // Οι γραμμές χωρισμένες με αλλαγή γραμμής
+} // Τέλος της twoColumns
 
 // ---------- Τα tools ----------
 
-function getAvailableSlots({ date }) { // Οι ελεύθερες ώρες μιας μέρας
+function requestedStatus(time, slots, business) { // Η κατάσταση της ώρας που ζήτησε ο πελάτης: την αποφασίζει ο ΚΩΔΙΚΑΣ, όχι το μοντέλο
+  const minutes = toMinutes(time); // Η ώρα σε λεπτά
+  if (minutes === null) return { time, status: "μη έγκυρη ώρα" }; // Π.χ. "25:00"
+  const timeText = toTimeText(minutes); // Κανονική μορφή ("9:30" → "09:30")
+  if (!slotTimes(business).includes(timeText)) return { time: timeText, status: "εκτός ωραρίου" }; // Όχι ώρα ραντεβού
+  return { time: timeText, status: slots.includes(timeText) ? "ελεύθερη" : "κλεισμένη" }; // Ώρα του ωραρίου: ελεύθερη ή πιασμένη (ή πέρασε σήμερα)
+} // Τέλος της requestedStatus
+
+function getAvailableSlots({ date, time }) { // Οι ελεύθερες ώρες μιας μέρας (και, προαιρετικά, η κατάσταση μιας ώρας)
   const business = loadBusiness(); // Φρέσκα στοιχεία επιχείρησης
   const dateError = checkDate(date, business); // Έλεγχος ημερομηνίας
   if (dateError) return { error: dateError }; // Σφάλμα ως αποτέλεσμα
-  const taken = (loadBookings()[date] ?? []).map((b) => b.time); // Οι πιασμένες ώρες της μέρας
-  const now = nowParts(); // Για να κόψουμε τις ώρες που πέρασαν σήμερα
-  const slots = slotTimes(business) // Όλες οι ώρες του ωραρίου
-    .filter((time) => !taken.includes(time)) // Χωρίς τις πιασμένες
-    .filter((time) => date !== now.date || toMinutes(time) > now.minutes); // Σήμερα: μόνο όσες δεν έχουν περάσει
-  return { date, day: dayName(date), slots }; // Η μέρα και οι ελεύθερες ώρες
+  const slots = freeSlots(date, business, loadBookings()); // Οι ελεύθερες ώρες, με φρέσκα δεδομένα
+  const result = { date, day: dayName(date), slots, slotsTable: twoColumns(slots) }; // Η μέρα, οι ώρες, και οι ίδιες σε 2 στήλες για τον πελάτη
+  if (time !== undefined && time !== null && String(time).trim() !== "") result.requested = requestedStatus(time, slots, business); // Μόνο αν δόθηκε ώρα
+  if (result.requested?.status === "κλεισμένη") result.replyToCustomer = takenReply(slots); // Έτοιμη απάντηση για τον πελάτη
+  return result; // Το αποτέλεσμα
 } // Τέλος της getAvailableSlots
 
 function createBooking({ name, service, date, time }) { // Ελέγχει και καταχωρεί μια κράτηση
@@ -198,7 +236,10 @@ function createBooking({ name, service, date, time }) { // Ελέγχει και
   // Ανάμεσά τους δεν υπάρχει await, οπότε κανένα άλλο αίτημα του ίδιου προγράμματος δεν μπορεί να «χωθεί» στη μέση.
   const bookings = loadBookings(); // Ξαναδιαβάζει το αρχείο τώρα
   const dayBookings = bookings[date] ?? []; // Οι κρατήσεις της μέρας
-  if (dayBookings.some((b) => b.time === timeText)) return { error: "Η ώρα είναι ήδη κλεισμένη" }; // Πιασμένη
+  if (dayBookings.some((b) => b.time === timeText)) { // Πιασμένη: ΔΕΝ κλείνουμε άλλη ώρα, δίνουμε τις ελεύθερες για να διαλέξει ο πελάτης
+    const slots = freeSlots(date, business, bookings); // Οι ελεύθερες ώρες της ίδιας μέρας
+    return { error: "Η ώρα είναι ήδη κλεισμένη", availableSlots: slots, slotsTable: twoColumns(slots), replyToCustomer: takenReply(slots) }; // Το σφάλμα, οι εναλλακτικές και η έτοιμη απάντηση
+  } // Τέλος του ελέγχου
   const booking = { time: timeText, name: name.trim(), service: found.name }; // Η νέα κράτηση
   bookings[date] = [...dayBookings, booking].sort((a, b) => a.time.localeCompare(b.time)); // Την προσθέτει, ταξινομημένη κατά ώρα
   saveBookings(bookings); // Τη γράφει αμέσως
