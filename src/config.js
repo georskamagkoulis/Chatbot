@@ -46,7 +46,17 @@ try { // Ελέγχει ότι η ζώνη ώρας υπάρχει
   fail(`Άγνωστη ζώνη ώρας στο TIMEZONE: "${timezone}"`); // Καθαρό μήνυμα αντί για ακατανόητο σφάλμα αργότερα
 } // Τέλος του try/catch
 
+const port = readNumber("PORT", 3000); // Η θύρα του web server
+if (!Number.isInteger(port) || port < 1 || port > 65535) fail("Το PORT στο .env πρέπει να είναι ακέραιος από 1 έως 65535"); // Τα όρια των θυρών
+
+const allowedOrigins = readText("ALLOWED_ORIGINS") // Π.χ. "http://localhost:5173, https://mysite.gr"
+  .split(",") // Σπάει στα κόμματα
+  .map((origin) => origin.trim()) // Βγάζει τα κενά γύρω από κάθε διεύθυνση
+  .filter((origin) => origin !== ""); // Πετάει τα κενά (π.χ. από κόμμα στο τέλος). Κενή λίστα = καμία άλλη σελίδα δεν επιτρέπεται
+
 export const config = { // Όλες οι ρυθμίσεις σε ένα σημείο
+  port, // Η θύρα του server
+  allowedOrigins, // Οι σελίδες (origins) που επιτρέπεται να καλούν τον server από τον browser
   apiKey: readText("API_KEY"), // Το μυστικό κλειδί (δεν τυπώνεται ποτέ)
   baseUrl: readText("BASE_URL").replace(/\/+$/, ""), // Το endpoint χωρίς «/» στο τέλος, ώστε να μη γίνει «//chat/completions»
   model: readText("MODEL"), // Το μοντέλο
