@@ -1,0 +1,13 @@
+{
+  "name": "barbershop-chatbot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.6"
+  },
+  "scripts": {
+    "start": "node --env-file=.env src/cli.js",
+    "test": "node --env-file=.env tests/run-tests.js"
+  }
+}
