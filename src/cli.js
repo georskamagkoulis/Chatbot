@@ -12,6 +12,7 @@ async function main() { // Ο βρόχος της συζήτησης
   console.log(`Μοντέλο: ${config.model} | Ιστορικό: ${config.maxMessages} μηνύματα | Retrieval: ${config.useRetrieval ? "ναι" : "όχι"}`); // Οι ρυθμίσεις
   console.log('Εντολές: "exit" για έξοδο, "/reset" για νέα συζήτηση, "/debug" για την τρέχουσα κράτηση.\n'); // Οδηγίες
 
+  let lastOptions = []; // Οι επιλογές της τελευταίας απάντησης (για να γράψει ο χρήστης «1», «2», ...)
   while (true) { // Μέχρι να γράψει ο χρήστης exit
     let text; // Η γραμμή του χρήστη
     try { // Αν κλείσει η είσοδος (Ctrl+C / Ctrl+D), το question πετάει σφάλμα
@@ -24,6 +25,7 @@ async function main() { // Ο βρόχος της συζήτησης
     if (text.toLowerCase() === "exit") break; // Έξοδος
     if (text === "/reset") { // Καθαρισμός συζήτησης
       resetSession(USER_ID); // Ξεχνά ιστορικό και κράτηση
+      lastOptions = []; // Και τις παλιές επιλογές
       console.log("[Η συζήτηση καθάρισε]\n"); // Επιβεβαίωση
       continue; // Επόμενη γραμμή
     } // Τέλος του ελέγχου
@@ -34,8 +36,16 @@ async function main() { // Ο βρόχος της συζήτησης
       continue; // Επόμενη γραμμή
     } // Τέλος του ελέγχου
 
-    const reply = await handleMessage(USER_ID, text); // Ο πυρήνας κάνει όλη τη δουλειά
-    console.log(`Bot: ${reply}\n`); // Τυπώνει την απάντηση
+    const choice = /^\d+$/.test(text) ? lastOptions[Number(text) - 1] : undefined; // Αριθμός από τη λίστα επιλογών;
+    const message = choice ? choice.value : text; // Αν ναι, στέλνεται το value της επιλογής ως κανονικό μήνυμα
+    if (choice) console.log(`(επιλέξατε: ${choice.label})`); // Δείχνει τι διάλεξε
+
+    const { reply, options = [] } = await handleMessage(USER_ID, message); // Ο πυρήνας κάνει όλη τη δουλειά
+    console.log(`Bot: ${reply}`); // Τυπώνει την απάντηση
+    options.forEach((option, i) => console.log(`  ${i + 1}. ${option.label}`)); // Οι επιλογές ως αριθμημένη λίστα
+    if (options.length > 0) console.log("  (γράψτε τον αριθμό ή κάτι δικό σας)"); // Οδηγία
+    console.log(""); // Κενή γραμμή
+    lastOptions = options; // Ισχύουν μόνο για το επόμενο μήνυμα, όπως τα κουμπιά του widget
   } // Τέλος του βρόχου
 
   rl.close(); // Κλείνει το terminal

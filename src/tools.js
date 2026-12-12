@@ -3,7 +3,7 @@
 import fs from "node:fs"; // Για ανάγνωση και εγγραφή των αρχείων JSON
 import { config } from "./config.js"; // Διαδρομές αρχείων και ζώνη ώρας
 
-const DAY_NAMES = ["Κυριακή", "Δευτέρα", "Τρίτη", "Τετάρτη", "Πέμπτη", "Παρασκευή", "Σάββατο"]; // Με τη σειρά του getUTCDay() (0 = Κυριακή)
+export const DAY_NAMES = ["Κυριακή", "Δευτέρα", "Τρίτη", "Τετάρτη", "Πέμπτη", "Παρασκευή", "Σάββατο"]; // Με τη σειρά του getUTCDay() (0 = Κυριακή)
 
 // ---------- Ορισμοί tools για το API ----------
 
@@ -85,10 +85,28 @@ export function todayString() { // Η σημερινή μέρα για το prom
   return `${dayName(now.date)} ${d}/${m}/${y} (${now.date}), ώρα ${toTimeText(now.minutes)}`; // Ημέρα, ημερομηνία με δύο μορφές και ώρα
 } // Τέλος της todayString
 
-function addDays(isoDate, days) { // "2026-12-12" + 3 → "2026-12-15"
+export function addDays(isoDate, days) { // "2026-12-12" + 3 → "2026-12-15"
   const [y, m, d] = isoDate.split("-").map(Number); // Κομμάτια
   return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10); // Σε UTC, ώστε να μη μπλέκει η ζώνη ώρας
 } // Τέλος της addDays
+
+// ---------- Ετικέτες ημερομηνιών για τον πελάτη: τις φτιάχνει ΜΟΝΟ ο κώδικας ----------
+
+export function dateLabel(isoDate) { // "2026-12-16" → "Τετάρτη 16/12" (με έτος μόνο αν δεν είναι το φετινό)
+  const [y, m, d] = isoDate.split("-"); // Κομμάτια
+  const year = y === nowParts().date.slice(0, 4) ? "" : `/${y}`; // Π.χ. "Πέμπτη 09/12/2027"
+  return `${dayName(isoDate)} ${d}/${m}${year}`; // Η ετικέτα
+} // Τέλος της dateLabel
+
+export function onDateLabel(isoDate) { // "2026-12-14" → "τη Δευτέρα 14/12" (με το σωστό άρθρο, για μέσα σε πρόταση)
+  const day = dayName(isoDate); // Η μέρα
+  const article = day === "Σάββατο" ? "το" : day === "Δευτέρα" ? "τη" : "την"; // Το Σάββατο· τη Δευτέρα (δ)· την Τρίτη, την Τετάρτη κ.λπ.
+  return `${article} ${dateLabel(isoDate)}`; // Π.χ. "την Τετάρτη 16/12"
+} // Τέλος της onDateLabel
+
+function capitalize(text) { // "τη Δευτέρα" → "Τη Δευτέρα"
+  return text.charAt(0).toUpperCase() + text.slice(1); // Κεφαλαίο το πρώτο γράμμα
+} // Τέλος της capitalize
 
 export function upcomingDays(business, count = 14) { // Έτοιμο ημερολόγιο για το prompt, ώστε το μοντέλο να ΜΗΝ υπολογίζει μόνο του ημερομηνίες
   const today = nowParts().date; // Σήμερα στη ζώνη ώρας του .env
@@ -104,7 +122,7 @@ export function upcomingDays(business, count = 14) { // Έτοιμο ημερο�
   return lines.join("\n"); // Όλες οι γραμμές μαζί
 } // Τέλος της upcomingDays
 
-function toMinutes(text) { // "HH:MM" → λεπτά από τα μεσάνυχτα, ή null αν δεν είναι έγκυρη ώρα
+export function toMinutes(text) { // "HH:MM" → λεπτά από τα μεσάνυχτα, ή null αν δεν είναι έγκυρη ώρα
   const match = /^(\d{1,2}):(\d{2})$/.exec(String(text ?? "").trim()); // Δέχεται και "9:30"
   if (!match) return null; // Λάθος μορφή
   const hours = Number(match[1]); // Ώρες
@@ -117,7 +135,7 @@ function toTimeText(minutes) { // 630 → "10:30"
   return `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`; // Ώρες και λεπτά με δύο ψηφία
 } // Τέλος της toTimeText
 
-function isRealDate(text) { // Ελέγχει μορφή YYYY-MM-DD και ότι η μέρα υπάρχει (όχι 2026-02-30)
+export function isRealDate(text) { // Ελέγχει μορφή YYYY-MM-DD και ότι η μέρα υπάρχει (όχι 2026-02-30)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false; // Λάθος μορφή
   const [y, m, d] = text.split("-").map(Number); // Τα κομμάτια
   const date = new Date(Date.UTC(y, m - 1, d)); // Αν η μέρα δεν υπάρχει, «γλιστράει» στον επόμενο μήνα
@@ -151,13 +169,28 @@ function saveBookings(bookings) { // Γράφει όλες τις κρατήσε
 
 // ---------- Κοινοί έλεγχοι ----------
 
-function checkDate(date, business) { // Έγκυρη, όχι στο παρελθόν, όχι κλειστή μέρα· επιστρέφει μήνυμα σφάλματος ή null
-  if (typeof date !== "string" || !isRealDate(date.trim())) return `Μη έγκυρη ημερομηνία "${date}". Χρειάζεται μορφή YYYY-MM-DD.`; // Μορφή και ύπαρξη
-  if (date < nowParts().date) return `Η ημερομηνία ${date} έχει περάσει.`; // Οι "YYYY-MM-DD" συγκρίνονται σωστά ως κείμενο
-  const day = dayName(date); // Η μέρα της εβδομάδας
-  if (business.hours.closedDays.includes(day)) return `Είμαστε κλειστά την ${day} (${date}).`; // Κλειστή μέρα
+function checkDate(date, business, context) { // Έγκυρη, ίδια μέρα με αυτή που είπε ο πελάτης, όχι παρελθόν, όχι κλειστή· επιστρέφει αντικείμενο σφάλματος ή null
+  if (typeof date !== "string" || !isRealDate(date.trim())) return { error: `Μη έγκυρη ημερομηνία "${date}". Χρειάζεται μορφή YYYY-MM-DD.` }; // Μορφή και ύπαρξη
+  const dayError = checkMentionedDay(date, context); // Ταιριάζει με την ημέρα που ανέφερε ο πελάτης σε αυτό το μήνυμα;
+  if (dayError) return dayError; // Όχι: το μοντέλο έκανε λάθος υπολογισμό
+  const label = dateLabel(date); // Η ετικέτα για τον πελάτη, π.χ. "Δευτέρα 14/12"
+  if (date < nowParts().date) return { error: `Η ημερομηνία ${date} έχει περάσει.`, date, dateLabel: label, customerText: `Η ${label} έχει περάσει.` }; // Οι "YYYY-MM-DD" συγκρίνονται σωστά ως κείμενο
+  if (business.hours.closedDays.includes(dayName(date))) { // Κλειστή μέρα
+    return { error: `Είμαστε κλειστά ${onDateLabel(date)} (${date}).`, date, dateLabel: label, customerText: `${capitalize(onDateLabel(date))} είμαστε κλειστά.` }; // Π.χ. "Τη Δευτέρα 14/12 είμαστε κλειστά."
+  } // Τέλος του ελέγχου
   return null; // Όλα καλά
 } // Τέλος της checkDate
+
+function checkMentionedDay(date, context) { // Αν ο πελάτης ανέφερε ημέρα (π.χ. «τεταρτη»), η ημερομηνία του μοντέλου πρέπει να πέφτει σε αυτή την ημέρα
+  const hints = context?.dateHints ?? []; // Τι βρήκε η resolveRelativeDates στο μήνυμα του πελάτη (κενό = καμία δέσμευση)
+  if (hints.length === 0 || hints.some((h) => h.day === dayName(date))) return null; // Καμία ημέρα ή ταιριάζει
+  const said = hints.map((h) => `«${h.word}» = ${dateLabel(h.date)} (${h.date})`).join(", "); // Τι είπε ο πελάτης και τι σημαίνει
+  return { // Σφάλμα: το μοντέλο ξαναδοκιμάζει με τη σωστή ημερομηνία
+    error: `Λάθος ημερομηνία: η ${date} είναι ${dateLabel(date)}, αλλά ο πελάτης είπε ${said}. Ξανακάλεσε το εργαλείο με date ${hints[0].date}.`, // Εξήγηση
+    expectedDate: hints[0].date, // Η σωστή ημερομηνία
+    expectedDateLabel: dateLabel(hints[0].date), // Και η ετικέτα της
+  }; // Τέλος του σφάλματος
+} // Τέλος της checkMentionedDay
 
 function simplifyName(text) { // Για σύγκριση ονομάτων: πεζά, χωρίς τόνους, ς → σ, ένα κενό ανάμεσα στις λέξεις
   return String(text ?? "").toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/ς/g, "σ").replace(/\s+/g, " ").trim(); // «Ανδρικό  Κούρεμα» → «ανδρικο κουρεμα»
@@ -202,26 +235,26 @@ function requestedStatus(time, slots, business) { // Η κατάσταση τη�
   return { time: timeText, status: slots.includes(timeText) ? "ελεύθερη" : "κλεισμένη" }; // Ώρα του ωραρίου: ελεύθερη ή πιασμένη (ή πέρασε σήμερα)
 } // Τέλος της requestedStatus
 
-function getAvailableSlots({ date, time }) { // Οι ελεύθερες ώρες μιας μέρας (και, προαιρετικά, η κατάσταση μιας ώρας)
+function getAvailableSlots({ date, time }, context) { // Οι ελεύθερες ώρες μιας μέρας (και, προαιρετικά, η κατάσταση μιας ώρας)
   const business = loadBusiness(); // Φρέσκα στοιχεία επιχείρησης
-  const dateError = checkDate(date, business); // Έλεγχος ημερομηνίας
-  if (dateError) return { error: dateError }; // Σφάλμα ως αποτέλεσμα
+  const dateError = checkDate(date, business, context); // Έλεγχος ημερομηνίας
+  if (dateError) return dateError; // Σφάλμα ως αποτέλεσμα (με έτοιμο customerText, αν αφορά τον πελάτη)
   const slots = freeSlots(date, business, loadBookings()); // Οι ελεύθερες ώρες, με φρέσκα δεδομένα
-  const result = { date, day: dayName(date), slots, slotsTable: twoColumns(slots) }; // Η μέρα, οι ώρες, και οι ίδιες σε 2 στήλες για τον πελάτη
+  const result = { date, day: dayName(date), dateLabel: dateLabel(date), slots, slotsTable: twoColumns(slots) }; // Η μέρα, η ετικέτα για τον πελάτη, οι ώρες, και οι ίδιες σε 2 στήλες
   if (time !== undefined && time !== null && String(time).trim() !== "") result.requested = requestedStatus(time, slots, business); // Μόνο αν δόθηκε ώρα
   if (result.requested?.status === "κλεισμένη") result.replyToCustomer = takenReply(slots); // Έτοιμη απάντηση για τον πελάτη
   return result; // Το αποτέλεσμα
 } // Τέλος της getAvailableSlots
 
-function createBooking({ name, service, date, time }) { // Ελέγχει και καταχωρεί μια κράτηση
+function createBooking({ name, service, date, time }, context) { // Ελέγχει και καταχωρεί μια κράτηση
   const business = loadBusiness(); // Φρέσκα στοιχεία επιχείρησης
   if (typeof name !== "string" || name.trim() === "") return { error: "Λείπει το όνομα του πελάτη." }; // Μη κενό όνομα
 
   const found = findService(service, business); // Η υπηρεσία υπάρχει;
   if (!found) return { error: `Άγνωστη υπηρεσία "${service}". Υπάρχουν: ${business.services.map((s) => s.name).join(", ")}.` }; // Όχι
 
-  const dateError = checkDate(date, business); // Έγκυρη, όχι παρελθόν, όχι κλειστή μέρα
-  if (dateError) return { error: dateError }; // Σφάλμα ως αποτέλεσμα
+  const dateError = checkDate(date, business, context); // Έγκυρη, σωστή ημέρα, όχι παρελθόν, όχι κλειστή μέρα
+  if (dateError) return dateError; // Σφάλμα ως αποτέλεσμα
 
   const minutes = toMinutes(time); // Η ώρα σε λεπτά
   if (minutes === null) return { error: `Μη έγκυρη ώρα "${time}". Χρειάζεται μορφή HH:MM.` }; // Λάθος μορφή
@@ -243,10 +276,14 @@ function createBooking({ name, service, date, time }) { // Ελέγχει και
   const booking = { time: timeText, name: name.trim(), service: found.name }; // Η νέα κράτηση
   bookings[date] = [...dayBookings, booking].sort((a, b) => a.time.localeCompare(b.time)); // Την προσθέτει, ταξινομημένη κατά ώρα
   saveBookings(bookings); // Τη γράφει αμέσως
-  return { ok: true, booking: { date, ...booking } }; // Επιτυχία
+  return { ok: true, booking: { date, ...booking }, dateLabel: dateLabel(date) }; // Επιτυχία, με την ετικέτα της ημερομηνίας για τον πελάτη
 } // Τέλος της createBooking
 
-function saveBookingDetails(args) { // Δεν γράφει τίποτα στον δίσκο: το bot.js περνάει τα στοιχεία στη μνήμη της συζήτησης
+function saveBookingDetails(args, context) { // Δεν γράφει τίποτα στον δίσκο: το bot.js περνάει τα στοιχεία στη μνήμη της συζήτησης
+  if (typeof args.date === "string" && isRealDate(args.date.trim())) { // Αν σημειώνει ημερομηνία, να είναι η σωστή ημέρα
+    const dayError = checkMentionedDay(args.date.trim(), context); // Ίδιος έλεγχος με τα άλλα tools
+    if (dayError) return dayError; // Λάθος ημερομηνία δεν μπαίνει στη μνήμη
+  } // Τέλος του ελέγχου
   const saved = {}; // Ό,τι αποθηκεύτηκε
   for (const field of ["name", "service", "date", "time"]) { // Τα γνωστά πεδία
     if (typeof args[field] === "string" && args[field].trim() !== "") saved[field] = args[field].trim(); // Μόνο μη κενά κείμενα
@@ -269,7 +306,7 @@ export function parseArguments(rawArgs) { // Τα ορίσματα έρχοντ�
   } // Τέλος του try/catch
 } // Τέλος της parseArguments
 
-export function runTool(name, args) { // Τρέχει ένα tool από τη λίστα μας και επιστρέφει πάντα αντικείμενο
+export function runTool(name, args, context = {}) { // Τρέχει ένα tool από τη λίστα μας και επιστρέφει πάντα αντικείμενο· context.dateHints = οι ημέρες που ανέφερε ο πελάτης
   let result; // Το αποτέλεσμα
   if (!Object.hasOwn(TOOLS, name)) { // Μόνο δικά μας ονόματα (ποτέ eval, ποτέ π.χ. "constructor")
     result = { error: `Άγνωστο εργαλείο "${name}".` }; // Άγνωστο
@@ -277,7 +314,7 @@ export function runTool(name, args) { // Τρέχει ένα tool από τη λ
     result = { error: "Τα ορίσματα δεν ήταν έγκυρο JSON αντικείμενο." }; // Το μοντέλο θα ξαναπροσπαθήσει
   } else { // Όλα καλά: τρέχει το tool
     try { // Κανένα σφάλμα δεν ρίχνει το πρόγραμμα
-      result = TOOLS[name](args); // Η κλήση
+      result = TOOLS[name](args, context); // Η κλήση
     } catch (error) { // Π.χ. χαλασμένο bookings.json
       result = { error: `Εσωτερικό σφάλμα: ${error.message}` }; // Επιστρέφεται ως αποτέλεσμα
     } // Τέλος του try/catch

@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="el">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demo widget — Ψαλίδι & Λεπίδα</title>
+  <style>
+    /* Απλή σελίδα-δοκιμής: υποτίθεται ότι είναι το site του πελάτη */
+    body { margin: 0; font-family: Georgia, serif; background: #f4efe6; color: #222; }
+    main { max-width: 680px; margin: 0 auto; padding: 48px 20px; }
+    h1 { font-size: 2rem; margin: 0 0 .5rem; }
+    p { line-height: 1.6; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Ψαλίδι &amp; Λεπίδα</h1>
+    <p>Σελίδα δοκιμής για το widget συνομιλίας. Πατήστε το κουμπί κάτω δεξιά.</p>
+    <p>Το widget μπαίνει σε οποιαδήποτε σελίδα με ένα μόνο script tag (δείτε τον κώδικα αυτής της σελίδας).</p>
+  </main>
+
+  <!-- Η ενσωμάτωση: ένα script tag. Το data-api λέει στο widget πού είναι ο server. -->
+  <script src="widget.js" data-api="http://localhost:3000" data-title="Ψαλίδι & Λεπίδα" defer></script>
+</body>
+</html>

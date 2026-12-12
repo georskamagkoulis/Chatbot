@@ -1,5 +1,6 @@
 // server.js — το κανάλι του web: εκθέτει το bot μέσω HTTP (GET /health, POST /chat). Όλη η λογική μένει στο bot.js.
 
+import { fileURLToPath } from "node:url"; // Μετατρέπει το URL ενός φακέλου σε διαδρομή δίσκου
 import express from "express"; // Ο web server
 import cors from "cors"; // Ποιες σελίδες επιτρέπεται να καλούν τον server από τον browser
 import { config } from "./config.js"; // PORT και ALLOWED_ORIGINS
@@ -10,12 +11,14 @@ const SESSION_ID_MIN = 8; // Ελάχιστο μήκος του sessionId
 const SESSION_ID_MAX = 100; // Μέγιστο μήκος του sessionId
 const MESSAGE_MAX = 500; // Μέγιστο μήκος μηνύματος
 const GENERIC_ERROR = "Κάτι πήγε στραβά. Δοκιμάστε ξανά σε λίγο."; // Το μόνο που βλέπει ο χρήστης σε απρόσμενο σφάλμα
+const PUBLIC_DIR = fileURLToPath(new URL("../public", import.meta.url)); // Ο φάκελος public/ δίπλα στο src/, όποιος κι αν είναι ο τρέχων φάκελος
 
 // ---------- 1) Δημιουργία της εφαρμογής και middleware ----------
 
 const app = express(); // Η εφαρμογή Express
 app.disable("x-powered-by"); // Δεν λέμε στον κόσμο ότι τρέχουμε Express
 app.use(cors({ origin: config.allowedOrigins, methods: ["GET", "POST"] })); // Μόνο οι σελίδες της λίστας παίρνουν άδεια από τον browser
+app.use(express.static(PUBLIC_DIR)); // Σερβίρει τα αρχεία του public/ (widget.js, demo.html) όπως είναι
 app.use(express.json({ limit: BODY_LIMIT })); // Διαβάζει σώμα JSON έως 10kb· μεγαλύτερο απορρίπτεται πριν φτάσει σε εμάς
 
 // ---------- 2) Έλεγχος εισόδου ----------
@@ -40,8 +43,8 @@ app.get("/health", (req, res) => { // Για να ελέγχει κάποιος 
 app.post("/chat", async (req, res) => { // Ένα μήνυμα χρήστη → μία απάντηση bot
   const error = validateChatBody(req.body); // Πρώτα ο έλεγχος
   if (error) return res.status(400).json({ error }); // 400 = λάθος του client, με συγκεκριμένο μήνυμα
-  const reply = await handleMessage(req.body.sessionId, req.body.message.trim()); // Ο πυρήνας κάνει όλη τη δουλειά
-  res.json({ reply }); // Η απάντηση στη μορφή { reply }
+  const { reply, options } = await handleMessage(req.body.sessionId, req.body.message.trim()); // Ο πυρήνας κάνει όλη τη δουλειά
+  res.json(options ? { reply, options } : { reply }); // { reply } ή { reply, options } αν υπάρχουν κουμπιά
 }); // Τέλος του /chat. Αν πεταχτεί σφάλμα εδώ, το Express 5 το στέλνει μόνο του στο error handler
 
 app.use((req, res) => { // Οποιαδήποτε άλλη διαδρομή

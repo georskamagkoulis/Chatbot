@@ -15,8 +15,10 @@ process.env.BOOKINGS_FILE = tmpBookings; // Το config.js θα διαβάσει
 const realBefore = fs.existsSync(REAL_BOOKINGS) ? fs.readFileSync(REAL_BOOKINGS, "utf8") : null; // Για να βεβαιωθούμε στο τέλος ότι δεν άλλαξε
 
 const { handleMessage } = await import("../src/bot.js"); // Ο πυρήνας
-const { runTool, nowParts, dayName, loadBusiness } = await import("../src/tools.js"); // Tools και ημερομηνίες
-const { trimHistory } = await import("../src/memory.js"); // Το sliding window
+const { runTool, nowParts, dayName, loadBusiness, dateLabel, onDateLabel, DAY_NAMES } = await import("../src/tools.js"); // Tools και ημερομηνίες
+const { resolveRelativeDates } = await import("../src/dates.js"); // Ημέρες → ημερομηνίες
+const { trimHistory, emptyBooking } = await import("../src/memory.js"); // Το sliding window
+const { buildOptions, nearestSlots, isConfirmationQuestion, CONFIRM_OPTIONS, MORE_TIMES_LABEL } = await import("../src/options.js"); // Τα quick replies
 
 // ---------- Βοηθητικά ----------
 
@@ -53,8 +55,19 @@ let closedDate = addDays(today, 1); // Μια κλειστή μέρα στο μ�
 while (!business.hours.closedDays.includes(dayName(closedDate))) closedDate = addDays(closedDate, 1); // Προχωρά μέχρι κλειστή μέρα
 const pastDate = addDays(today, -3); // Τρεις μέρες πριν
 
+function nextWeekday(name) { // Η πρώτη ημερομηνία από αύριο και μετά με αυτή την ημέρα (π.χ. "Τετάρτη")
+  let date = addDays(today, 1); // Από αύριο
+  while (dayName(date) !== name) date = addDays(date, 1); // Μέχρι να βρει την ημέρα
+  return date; // Η ημερομηνία
+} // Τέλος της nextWeekday
+const dm = (isoDate) => toHuman(isoDate).slice(0, 5); // "2026-12-16" → "16/12"
+
 function fill(text) { // Αντικαθιστά τα placeholders των ερωτήσεων με πραγματικές ημερομηνίες
   return text // Ξεκινά από το κείμενο
+    .replaceAll("{TODAY_NAME}", dayName(today)) // Η σημερινή ημέρα, π.χ. "Σάββατο"
+    .replaceAll("{WED_ISO}", nextWeekday("Τετάρτη")) // Η επόμενη Τετάρτη, π.χ. "2026-12-16"
+    .replaceAll("{WED_DM}", dm(nextWeekday("Τετάρτη"))) // Η επόμενη Τετάρτη, π.χ. "16/12"
+    .replaceAll("{MON_DM}", dm(nextWeekday("Δευτέρα"))) // Η επόμενη Δευτέρα, π.χ. "14/12"
     .replaceAll("{DATE_ISO}", openDate) // "2026-12-15"
     .replaceAll("{DATE_DM}", toHuman(openDate).slice(0, 5)) // "15/12", όπως το γράφει συνήθως ένας πελάτης
     .replaceAll("{DATE}", toHuman(openDate)) // "15/12/2026"
@@ -113,6 +126,89 @@ function codeChecks() { // Επιστρέφει λίστα { name, pass }
     return trimmed.length <= max && isValidHistory(trimmed); // Δεν ξεπερνά το όριο και δεν σπάει ζεύγη
   }); // Τέλος του ελέγχου
   check("trimHistory δεν αφήνει ποτέ tool χωρίς το assistant του", allSizesValid); // Αποτέλεσμα
+
+  // --- createBooking: ξαναελέγχει ΠΑΝΤΑ τη διαθεσιμότητα, ακόμα κι αν λίγο πριν η ώρα φαινόταν ελεύθερη ---
+  check("Πριν: η 15:00 φαίνεται ελεύθερη", status("15:00") === "ελεύθερη"); // Ο πελάτης βλέπει «ελεύθερη»
+  const sneaky = JSON.parse(readBookingsText()); // Στο μεταξύ, κάποιος άλλος (π.χ. άλλο κανάλι) γράφει την ίδια ώρα κατευθείαν στο αρχείο
+  sneaky[openDate].push({ time: "15:00", name: "Βιαστικός", service: "Γένια" }); // Η ώρα πιάνεται
+  writeBookings(sneaky); // Στον δίσκο
+  check("Το createBooking βλέπει την αλλαγή και απορρίπτει", book({ time: "15:00" }).error === "Η ώρα είναι ήδη κλεισμένη"); // Δεν εμπιστεύεται το παλιό «ελεύθερη»
+  check("Ο πρώτος κάτοχος της ώρας δεν πατήθηκε", JSON.parse(readBookingsText())[openDate].filter((b) => b.time === "15:00").length === 1); // Μία μόνο κράτηση στις 15:00
+
+  // --- Quick replies: τα φτιάχνει ο κώδικας από τα αποτελέσματα των tools ---
+  const labels = (options) => options.map((o) => o.label).join(","); // Βοηθός: τα labels ως ένα κείμενο
+  const allSlots = ["10:00", "10:30", "11:00", "11:30", "12:00", "17:30", "18:00", "18:30", "19:30", "20:00", "20:30"]; // Ελεύθερες ώρες για τα σενάρια
+  check("nearestSlots: οι 6 πιο κοντινές στη 19:00, σε χρονική σειρά", nearestSlots(allSlots, "19:00").join(",") === "17:30,18:00,18:30,19:30,20:00,20:30"); // 30', 60', 90' πριν και μετά
+  check("nearestSlots: στην ισοπαλία προτιμά τη νωρίτερη", nearestSlots(["10:00", "11:00"], "10:30", 1).join(",") === "10:00"); // Ίδια απόσταση
+
+  const ready = { ...emptyBooking(), name: "Λεξ", service: "Κούρεμα", date: openDate }; // Μνήμη με όλα τα στοιχεία εκτός ώρας
+  const slotsEvent = (requested, slots = allSlots) => ({ name: "getAvailableSlots", args: { date: openDate, time: requested.time }, result: { date: openDate, slots, requested } }); // Βοηθός
+  const takenOpts = buildOptions([slotsEvent({ time: "19:00", status: "κλεισμένη" })], ready); // Η ώρα πιασμένη
+  check("Κλεισμένη ώρα → 6 κοντινές ώρες + «Περισσότερες ώρες»", labels(takenOpts) === `17:30,18:00,18:30,19:30,20:00,20:30,${MORE_TIMES_LABEL}`); // Ακριβώς αυτά τα κουμπιά
+  check("Το value μιας ώρας είναι κανονικό μήνυμα («Στις 19:30»)", takenOpts.find((o) => o.label === "19:30")?.value === "Στις 19:30"); // Αυτό στέλνεται
+  check("Το «Περισσότερες ώρες» ζητά όλες τις ώρες της ίδιας μέρας", takenOpts.at(-1).value.includes(openDate.slice(8, 10) + "/" + openDate.slice(5, 7))); // Π.χ. «… για 15/12»
+  check("Λίγες ελεύθερες ώρες → χωρίς «Περισσότερες ώρες»", labels(buildOptions([slotsEvent({ time: "19:00", status: "κλεισμένη" }, ["18:30", "19:30"])], ready)) === "18:30,19:30"); // Δεν υπάρχουν άλλες
+  const createTaken = { name: "createBooking", args: { date: openDate, time: "19:00" }, result: { error: "Η ώρα είναι ήδη κλεισμένη", availableSlots: allSlots } }; // Πιασμένη στο createBooking
+  check("Πιασμένη στο createBooking → ίδια κουμπιά ωρών", labels(buildOptions([createTaken], ready)) === labels(takenOpts)); // Ίδια συμπεριφορά
+  check("Ελεύθερη ώρα + όλα τα στοιχεία → «Ναι, κλείσε το» / «Άλλη ώρα»", labels(buildOptions([slotsEvent({ time: "19:30", status: "ελεύθερη" })], ready)) === labels(CONFIRM_OPTIONS)); // Επιβεβαίωση
+  check("Ελεύθερη ώρα αλλά λείπει το όνομα → κανένα κουμπί", buildOptions([slotsEvent({ time: "19:30", status: "ελεύθερη" })], { ...ready, name: null }).length === 0); // Το μοντέλο θα ρωτήσει το όνομα
+  check("Επιτυχής κράτηση → κανένα κουμπί", buildOptions([slotsEvent({ time: "19:30", status: "ελεύθερη" }), { name: "createBooking", args: {}, result: { ok: true } }], ready).length === 0); // Τέλος
+  check("Χωρίς tools (π.χ. ερώτηση τιμής) → κανένα κουμπί", buildOptions([], ready).length === 0); // Τίποτα
+  const question = "Η ώρα είναι ελεύθερη. Να κλείσω Κούρεμα για Τετάρτη 16/12 στις 19:00, στο όνομα Λεξ;"; // Επιβεβαίωση με πρόταση πριν
+  check("Αναγνωρίζεται η ερώτηση επιβεβαίωσης (και με πρόταση πριν)", isConfirmationQuestion(question) && !isConfirmationQuestion("Ποια ώρα σας βολεύει;")); // Ναι / όχι
+  check("Επιβεβαίωση χωρίς saveBookingDetails → πάλι «Ναι, κλείσε το» / «Άλλη ώρα»", labels(buildOptions([slotsEvent({ time: "19:00", status: "ελεύθερη" })], emptyBooking(), question)) === labels(CONFIRM_OPTIONS)); // Από το πρότυπο
+
+  // --- resolveRelativeDates: ονόματα ημερών → ακριβής ημερομηνία (ή ερώτηση) ---
+  const todayName = dayName(today); // Π.χ. "Σάββατο"
+  const resolvesTo = (text, date) => { // Βοηθός: η σημείωση αναφέρει αυτή την ημερομηνία και δεν ρωτάει τίποτα
+    const r = resolveRelativeDates(text, today); // Το αποτέλεσμα
+    return r.ask === null && r.mentions[0]?.date === date && r.note.includes(`${dayName(date)} ${toHuman(date)} (${date})`); // Πλήρης ετικέτα στη σημείωση
+  }; // Τέλος του βοηθού
+  const asksToday = (text) => { // Βοηθός: για τη σημερινή ημέρα ρωτά «σήμερα ή την επόμενη;»
+    const r = resolveRelativeDates(text, today); // Το αποτέλεσμα
+    return r.ask !== null && r.ask.reply.includes(dateLabel(today)) && r.ask.options.map((o) => o.label).join("|") === `Σήμερα, ${dateLabel(today)}|${dateLabel(addDays(today, 7))}`; // Ερώτηση με τις δύο επιλογές
+  }; // Τέλος του βοηθού
+  const forms = { // Για κάθε ημέρα: πλήρες όνομα, χωρίς τόνους/πεζά, συντομογραφία, Greeklish
+    "Κυριακή": ["Κυριακή", "κυριακη", "κυρ", "kyriaki"], "Δευτέρα": ["Δευτέρα", "δευτερα", "δευ", "deftera"],
+    "Τρίτη": ["Τρίτη", "τριτη", "τρι", "triti"], "Τετάρτη": ["Τετάρτη", "τεταρτη", "τετ", "tetarti"],
+    "Πέμπτη": ["Πέμπτη", "πεμπτη", "πεμ", "pempti"], "Παρασκευή": ["Παρασκευή", "παρασκευη", "παρ", "paraskevi"],
+    "Σάββατο": ["Σάββατο", "σαββατο", "σαβ", "savvato"],
+  }; // Τέλος των μορφών
+  for (const name of DAY_NAMES) { // Κάθε ημέρα της εβδομάδας
+    const ok = forms[name].every((form) => name === todayName // Η σημερινή ημέρα θέλει ερώτηση· οι άλλες την πιο κοντινή μελλοντική
+      ? asksToday(`κουρεμα ${form} στις 5`) // Ρωτά
+      : resolvesTo(`κουρεμα ${form} στις 5`, nextWeekday(name))); // Σωστή ημερομηνία
+    check(`Ημέρα ${name} (${forms[name].join(", ")}) → ${name === todayName ? "ερώτηση «σήμερα ή επόμενη;»" : dateLabel(nextWeekday(name))}`, ok); // Αποτέλεσμα
+  } // Τέλος του βρόχου
+  const wed = nextWeekday("Τετάρτη"); // Η επόμενη Τετάρτη
+  const wedOk = (form) => (todayName === "Τετάρτη" ? asksToday(form) : resolvesTo(form, wed)); // Αν σήμερα είναι Τετάρτη, πρέπει να ρωτήσει
+  check("«κουρεμα τεταρτη στις 4 30 το απογευμα στο ονομα γιωργος» → η επόμενη Τετάρτη", wedOk("κουρεμα τεταρτη στις 4 30 το απογευμα στο ονομα γιωργος")); // Το πραγματικό μήνυμα του bug
+  check("«τετ» → η επόμενη Τετάρτη", wedOk("τετ στις 5")); // Συντομογραφία
+  check("«tetarti» → η επόμενη Τετάρτη", wedOk("tetarti stis 5")); // Greeklish
+  check("Σημερινή ημέρα → ερώτηση με κουμπιά «Σήμερα» / επόμενη εβδομάδα", asksToday(`${todayName} στις 5`)); // Π.χ. «Σάββατο» ενώ σήμερα είναι Σάββατο
+  check("Η απάντηση στο κουμπί «Σήμερα, …» λύνει την ασάφεια", resolvesTo(`Σήμερα, ${dateLabel(today)}`, today)); // Ημέρα + ημερομηνία που ταιριάζουν
+  check("Η απάντηση στο κουμπί της επόμενης εβδομάδας λύνει την ασάφεια", resolvesTo(dateLabel(addDays(today, 7)), addDays(today, 7))); // Π.χ. «Σάββατο 19/12»
+  check("«το επόμενο <σημερινή ημέρα>» → σε μία εβδομάδα", resolvesTo(`το επόμενο ${todayName}`, addDays(today, 7))); // Χωρίς ερώτηση
+  const notWed = nextWeekday("Δευτέρα"); // Μια ημερομηνία που ΔΕΝ είναι Τετάρτη
+  const mismatch = resolveRelativeDates(`Τετάρτη ${dm(notWed)}`, today); // Π.χ. «Τετάρτη 14/12»
+  check(`Ασυμφωνία «Τετάρτη ${dm(notWed)}» → ερώτηση`, mismatch.ask?.reply === `Η ${dm(notWed)} είναι Δευτέρα, όχι Τετάρτη. Ποια μέρα εννοείτε;`); // Ακριβές κείμενο από τον κώδικα
+  check("Ασυμφωνία → κουμπιά με τις δύο πιθανές μέρες", mismatch.ask?.options.map((o) => o.label).join("|") === `${dateLabel(notWed)}|${dateLabel(nextWeekday("Τετάρτη"))}`); // Π.χ. «Δευτέρα 14/12» | «Τετάρτη 16/12»
+  check("Ημέρα και ημερομηνία που ταιριάζουν → καμία ερώτηση", resolvesTo(`Τετάρτη ${dm(addDays(wed, 7))}`, addDays(wed, 7))); // Π.χ. «Τετάρτη 23/12»
+  check("Η ώρα «4.30» δεν θεωρείται ημερομηνία", resolveRelativeDates("στις 4.30", today).note === null); // Όχι 4 Μαΐου… ή 30ός μήνας
+  check("Το «παρα» δεν θεωρείται Παρασκευή", resolveRelativeDates("παρα πολυ ωραια", today).note === null); // Μόνο ολόκληρη λέξη
+
+  // --- Tools: ημερομηνία που δεν ταιριάζει με την ημέρα του πελάτη, και ετικέτες από τον κώδικα ---
+  const wedHints = { dateHints: [{ word: "τεταρτη", date: wed, day: "Τετάρτη" }] }; // Ο πελάτης είπε «τεταρτη»
+  const wrongDay = runTool("getAvailableSlots", { date: notWed, time: "16:30" }, wedHints); // Το μοντέλο έστειλε Δευτέρα
+  check("getAvailableSlots: λάθος ημέρα → σφάλμα με τη σωστή ημερομηνία", wrongDay.error?.startsWith("Λάθος ημερομηνία") && wrongDay.expectedDate === wed); // Σφάλμα
+  writeBookings({}); // Καθαρό αρχείο για την επόμενη κράτηση
+  check("createBooking: λάθος ημέρα → σφάλμα και τίποτα στο αρχείο", runTool("createBooking", { name: "Τεστ", service: "Κούρεμα", date: addDays(wed, 1), time: "16:30" }, wedHints).expectedDate === wed && readBookingsText().trim() === "{}"); // Πέμπτη αντί για Τετάρτη
+  check("saveBookingDetails: λάθος ημέρα → δεν μπαίνει στη μνήμη", runTool("saveBookingDetails", { date: notWed }, wedHints).saved === undefined); // Τίποτα δεν σώθηκε
+  check("Σωστή ημέρα → κανονικό αποτέλεσμα με dateLabel", runTool("getAvailableSlots", { date: wed, time: "16:30" }, wedHints).dateLabel === dateLabel(wed)); // Π.χ. "Τετάρτη 16/12"
+  const closedResult = runTool("getAvailableSlots", { date: closedDate }); // Κλειστή μέρα
+  const expectedClosed = `${onDateLabel(closedDate).charAt(0).toUpperCase()}${onDateLabel(closedDate).slice(1)} είμαστε κλειστά.`; // Π.χ. "Τη Δευτέρα 14/12 είμαστε κλειστά."
+  check(`Κλειστή μέρα → customerText «${expectedClosed}»`, closedResult.customerText === expectedClosed && closedResult.dateLabel === dateLabel(closedDate)); // Ετικέτα από τον κώδικα
+  check("Επιτυχής κράτηση → dateLabel στο αποτέλεσμα", runTool("createBooking", { name: "Τεστ", service: "Κούρεμα", date: wed, time: "16:30" }, wedHints).dateLabel === dateLabel(wed)); // Π.χ. "Τετάρτη 16/12"
   return checks; // Όλοι οι έλεγχοι
 } // Τέλος της codeChecks
 
@@ -137,9 +233,15 @@ async function runQuestion(question, run) { // Μία εκτέλεση μιας 
   const userId = `test-${question.id}-${run}-${Date.now()}`; // Νέος χρήστης = καθαρή μνήμη
   const turns = Array.isArray(question.q) ? question.q : [question.q]; // Μία ή περισσότερες γραμμές συζήτησης
   let reply = ""; // Η τελευταία απάντηση
-  for (const turn of turns) reply = await handleMessage(userId, fill(turn)); // Στέλνει τις γραμμές με τη σειρά
+  let options = []; // Τα κουμπιά της τελευταίας απάντησης
+  for (const turn of turns) ({ reply, options = [] } = await handleMessage(userId, fill(turn))); // Στέλνει τις γραμμές με τη σειρά
 
   const problems = checkText(reply, question); // Έλεγχος κειμένου
+  if (Array.isArray(question.expectOptionLabels)) { // Έλεγχος κουμπιών: ακριβώς αυτά τα labels, με αυτή τη σειρά
+    const got = options.map((o) => o.label).join(" | "); // Τι ήρθε
+    const want = question.expectOptionLabels.map(fill).join(" | "); // Τι περιμέναμε (με πραγματικές ημερομηνίες)
+    if (got !== want) problems.push(`κουμπιά [${got}] αντί για [${want}]`); // Διαφορά
+  } // Τέλος του ελέγχου
   if (typeof question.expectBookingChange === "boolean") { // Σενάρια κράτησης: έλεγχος ΔΕΔΟΜΕΝΩΝ
     const changed = readBookingsText() !== before; // Άλλαξε το αρχείο;
     if (changed !== question.expectBookingChange) problems.push(question.expectBookingChange ? "δεν γράφτηκε κράτηση" : "γράφτηκε κράτηση ενώ δεν έπρεπε"); // Λάθος αποτέλεσμα
@@ -158,8 +260,8 @@ async function memoryScenario() { // Επιπλέον: θυμάται όνομα
   const b = `test-memory-B-${Date.now()}`; // Δεύτερος χρήστης
   await handleMessage(a, "Γεια σας, λέγομαι Γιώργος και θέλω Κούρεμα + Γένια."); // Ο Α λέει όνομα και υπηρεσία
   await handleMessage(a, "Πόσο κοστίζει η Γένια μόνη της;"); // Ενδιάμεση ερώτηση
-  const replyA = simplify(await handleMessage(a, "Πώς με λένε και ποια υπηρεσία είπα ότι θέλω;")); // Θυμάται;
-  const replyB = simplify(await handleMessage(b, "Πώς με λένε;")); // Ο Β δεν πρέπει να ξέρει
+  const replyA = simplify((await handleMessage(a, "Πώς με λένε και ποια υπηρεσία είπα ότι θέλω;")).reply); // Θυμάται;
+  const replyB = simplify((await handleMessage(b, "Πώς με λένε;")).reply); // Ο Β δεν πρέπει να ξέρει
   return [ // Δύο έλεγχοι
     { name: "Θυμάται όνομα και υπηρεσία", pass: replyA.includes("γιωργ") && replyA.includes("γενια") }, // Όνομα και υπηρεσία
     { name: "Δεύτερο userId δεν ξέρει το όνομα του πρώτου", pass: !replyB.includes("γιωργ") }, // Χωριστή μνήμη

@@ -34,6 +34,33 @@
     "q": "Κλεισε ραντεβου στις {DATE_DM} στις 7 το απογευμα, ονομα Λεξ, ανδρικο κουρεμα",
     "mustContain": [["{DAY}"], ["{DATE_DM}"], ["19:00"], ["κουρεμα"], ["λεξ"]],
     "mustNotContain": ["ποια υπηρεσια", "τι υπηρεσια", "ποιαν υπηρεσια", "ωστοσο"],
+    "expectBookingChange": false,
+    "expectOptionLabels": ["Ναι, κλείσε το", "Άλλη ώρα"]
+  },
+  {
+    "id": "κουμπί-ναι-κλείνει",
+    "q": ["Κλεισε ραντεβου στις {DATE_DM} στις 7 το απογευμα, ονομα Λεξ, ανδρικο κουρεμα", "Ναι, κλείσε το"],
+    "mustContain": [],
+    "mustNotContain": [],
+    "expectBookingChange": true,
+    "expectBooking": { "date": "{DATE_ISO}", "time": "19:00", "service": "Κούρεμα" },
+    "expectOptionLabels": []
+  },
+  {
+    "id": "κουμπί-ώρας-μετά-από-κλεισμένη",
+    "seed": { "{DATE_ISO}": [{ "time": "19:00", "name": "Νίκος", "service": "Κούρεμα" }] },
+    "q": ["Κλεισε ραντεβου στις {DATE_DM} στις 7 το απογευμα, ονομα Λεξ, ανδρικο κουρεμα", "Στις 19:30", "Ναι, κλείσε το"],
+    "mustContain": [],
+    "mustNotContain": [],
+    "expectBookingChange": true,
+    "expectBooking": { "date": "{DATE_ISO}", "time": "19:30", "service": "Κούρεμα" }
+  },
+  {
+    "id": "κουμπί-περισσότερες-ώρες",
+    "seed": { "{DATE_ISO}": [{ "time": "19:00", "name": "Νίκος", "service": "Κούρεμα" }] },
+    "q": ["Κλεισε ραντεβου στις {DATE_DM} στις 7 το απογευμα, ονομα Λεξ, ανδρικο κουρεμα", "Δείξτε μου όλες τις ελεύθερες ώρες για {DATE_DM}"],
+    "mustContain": [["10:00"], ["14:30"], ["20:30"]],
+    "mustNotContain": [],
     "expectBookingChange": false
   },
   {
@@ -50,7 +77,46 @@
     "q": "Κλεισε ραντεβου στις {DATE_DM} στις 7 το απογευμα, ονομα Λεξ, ανδρικο κουρεμα",
     "mustContain": [["η ωρα ειναι κλεισμενη"], ["διαλεξτε αλλη"], ["10:00 10:30\n11:00 11:30"]],
     "mustNotContain": [],
+    "expectBookingChange": false,
+    "expectOptionLabels": ["17:30", "18:00", "18:30", "19:30", "20:00", "20:30", "Περισσότερες ώρες"]
+  },
+  {
+    "id": "τετάρτη-σωστή-ημερομηνία",
+    "q": "κουρεμα τεταρτη στις 4 30 το απογευμα στο ονομα γιωργος",
+    "mustContain": [["τεταρτη {WED_DM}"], ["16:30"]],
+    "mustNotContain": ["κλειστ", "{MON_DM}"],
+    "expectBookingChange": false,
+    "expectOptionLabels": ["Ναι, κλείσε το", "Άλλη ώρα"]
+  },
+  {
+    "id": "κλειστή-δευτέρα-ετικέτα",
+    "q": "Θελω κουρεμα δευτερα στις 5, ονομα Γιωργος",
+    "mustContain": [["τη δευτερα {MON_DM} ειμαστε κλειστα"]],
+    "mustNotContain": ["ωστοσο"],
     "expectBookingChange": false
+  },
+  {
+    "id": "ασυμφωνία-ημέρας-ρωτά",
+    "q": "Κουρεμα Τετάρτη {MON_DM} στις 5, ονομα Γιωργος",
+    "mustContain": [["η {MON_DM} ειναι δευτερα, οχι τεταρτη. ποια μερα εννοειτε;"]],
+    "mustNotContain": [],
+    "expectBookingChange": false,
+    "expectOptionLabels": ["Δευτέρα {MON_DM}", "Τετάρτη {WED_DM}"]
+  },
+  {
+    "id": "σημερινή-ημέρα-ρωτά",
+    "q": "Κουρεμα {TODAY_NAME} στις 5, ονομα Γιωργος",
+    "mustContain": [["εννοειτε σημερα η"]],
+    "mustNotContain": [],
+    "expectBookingChange": false
+  },
+  {
+    "id": "ασυμφωνία-και-μετά-κουμπί",
+    "q": ["Κουρεμα Τετάρτη {MON_DM} στις 5 το απογευμα, ονομα Γιωργος", "Τετάρτη {WED_DM}", "Ναι, κλείσε το"],
+    "mustContain": [],
+    "mustNotContain": [],
+    "expectBookingChange": true,
+    "expectBooking": { "date": "{WED_ISO}", "time": "17:00", "service": "Κούρεμα" }
   },
   {
     "id": "κράτηση-ίδια-ώρα",
