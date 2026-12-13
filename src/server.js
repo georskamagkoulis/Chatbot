@@ -7,7 +7,7 @@ import helmet from "helmet"; // Κεφαλίδες ασφαλείας σε κά�
 import { rateLimit } from "express-rate-limit"; // Όριο αιτημάτων ανά IP
 import { config } from "./config.js"; // PORT, ALLOWED_ORIGINS και τα όρια
 import { handleMessage } from "./bot.js"; // Ο πυρήνας, ίδιος με του terminal
-import { getHistory, isSessionIdle, tryUseSessionMessage } from "./db.js"; // Το ιστορικό και ο μετρητής μηνυμάτων ανά συζήτηση
+import { getHistory, isSessionIdle, tryUseSessionMessage, closeDb } from "./db.js"; // Το ιστορικό και ο μετρητής μηνυμάτων ανά συζήτηση
 import { nowParts } from "./tools.js"; // Η σημερινή ημερομηνία στη ζώνη ώρας του μαγαζιού
 import { logError } from "./log.js"; // Ασφαλές log σφαλμάτων
 
@@ -63,9 +63,8 @@ function validateChatBody(body) { // Επιστρέφει μήνυμα σφάλ�
 
 // ---------- 2β) Όρια χρήσης ----------
 
-
-function sessionDailyLimit(req, res, next) { // Όριο ανά sessionId ανά ημέρα· τρέχει ΜΕΤΑ τον έλεγχο εισόδου, άρα το sessionId είναι έγκυρο UUID
-  if (tryUseSessionMessage(req.body.sessionId, nowParts().date, config.maxMessagesPerSessionDay)) return next(); // Μετράει +1 και συνεχίζει
+async function sessionDailyLimit(req, res, next) { // Όριο ανά sessionId ανά ημέρα· τρέχει ΜΕΤΑ τον έλεγχο εισόδου, άρα το sessionId είναι έγκυρο UUID
+  if (await tryUseSessionMessage(req.body.sessionId, nowParts().date, config.maxMessagesPerSessionDay)) return next(); // Μετράει +1 και συνεχίζει
   res.status(429).json({ error: SESSION_LIMIT_ERROR }); // Τέλος για σήμερα (στη βάση: δεν μηδενίζεται με επανεκκίνηση)
 } // Τέλος της sessionDailyLimit
 
@@ -86,11 +85,11 @@ app.post("/chat", validateChat, sessionDailyLimit, async (req, res) => { // Σε
   res.json(options ? { reply, options } : { reply }); // { reply } ή { reply, options } αν υπάρχουν κουμπιά
 }); // Τέλος του /chat. Αν πεταχτεί σφάλμα εδώ, το Express 5 το στέλνει μόνο του στο error handler
 
-app.get("/history", (req, res) => { // Τα τελευταία μηνύματα μιας συζήτησης, για να τα ξαναδείξει το widget όταν ανοίγει
+app.get("/history", async (req, res) => { // Τα τελευταία μηνύματα μιας συζήτησης, για να τα ξαναδείξει το widget όταν ανοίγει
   const error = validateSessionId(req.query.sessionId); // Ο ίδιος έλεγχος με το /chat
   if (error) return res.status(400).json({ error }); // 400 με συγκεκριμένο μήνυμα
-  if (isSessionIdle(req.query.sessionId, config.conversationIdleMinutes)) return res.json({ messages: [] }); // Αδρανής συζήτηση: το widget ξεκινά καθαρό (σβήνεται στο επόμενο μήνυμα)
-  res.json({ messages: getHistory(req.query.sessionId, HISTORY_LIMIT) }); // Μόνο user/assistant με κείμενο: ποτέ tools, ποτέ σημειώσεις του κώδικα
+  if (await isSessionIdle(req.query.sessionId, config.conversationIdleMinutes)) return res.json({ messages: [] }); // Αδρανής συζήτηση: το widget ξεκινά καθαρό (σβήνεται στο επόμενο μήνυμα)
+  res.json({ messages: await getHistory(req.query.sessionId, HISTORY_LIMIT) }); // Μόνο user/assistant με κείμενο: ποτέ tools, ποτέ σημειώσεις του κώδικα
 }); // Τέλος του /history
 
 app.use((req, res) => { // Οποιαδήποτε άλλη διαδρομή
@@ -108,7 +107,7 @@ app.use((err, req, res, next) => { // Το Express αναγνωρίζει το e
 
 // ---------- 5) Εκκίνηση ----------
 
-app.listen(config.port, (error) => { // Ξεκινά να ακούει στη θύρα
+const server = app.listen(config.port, (error) => { // Ξεκινά να ακούει στη θύρα: το PORT το δίνει ο πάροχος hosting (process.env.PORT, μέσω config.js), αλλιώς 3000
   if (error) { // Π.χ. η θύρα είναι πιασμένη από άλλο πρόγραμμα
     console.error(`[server] Δεν ξεκίνησε στη θύρα ${config.port}: ${error.message}`); // Καθαρό μήνυμα
     process.exit(1); // Σταματά με κωδικό σφάλματος
@@ -116,3 +115,13 @@ app.listen(config.port, (error) => { // Ξεκινά να ακούει στη θ
   const origins = config.allowedOrigins.length > 0 ? config.allowedOrigins.join(", ") : "καμία (μόνο κλήσεις εκτός browser)"; // Για το μήνυμα εκκίνησης
   console.log(`Server στο http://localhost:${config.port} | Μοντέλο: ${config.model} | Επιτρεπτές σελίδες: ${origins}`); // Επιβεβαίωση
 }); // Τέλος της εκκίνησης
+
+// ---------- 6) Τερματισμός ----------
+
+function shutdown(signal) { // Ο πάροχος στέλνει SIGTERM πριν σταματήσει ή αντικαταστήσει τον server (π.χ. σε νέο deploy)
+  console.log(`[server] ${signal}: κλείσιμο`); // Στο log
+  server.close(() => closeDb().finally(() => process.exit(0))); // Τελειώνει τα αιτήματα που τρέχουν, κλείνει τις συνδέσεις της βάσης, βγαίνει
+  setTimeout(() => process.exit(1), 10_000).unref(); // Αν κάτι κολλήσει, έξοδος σε 10"
+} // Τέλος της shutdown
+process.on("SIGTERM", () => shutdown("SIGTERM")); // Από τον πάροχο
+process.on("SIGINT", () => shutdown("SIGINT")); // Ctrl+C στο terminal

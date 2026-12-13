@@ -4,6 +4,7 @@ import readline from "node:readline/promises"; // Για ανάγνωση γρα
 import { stdin as input, stdout as output } from "node:process"; // Είσοδος και έξοδος του terminal
 import { config } from "./config.js"; // Για να τυπώσουμε τις ρυθμίσεις στην αρχή
 import { handleMessage, resetSession, getDebugInfo } from "./bot.js"; // Ο πυρήνας
+import { closeDb } from "./db.js"; // Για να κλείσουν οι συνδέσεις στη βάση στο τέλος
 
 const USER_ID = "cli-terminal"; // Στο terminal υπάρχει ένας μόνο χρήστης (8+ χαρακτήρες, όπως και στο web). Η συζήτηση μένει στη βάση και συνεχίζει στην επόμενη εκτέλεση· /reset για νέα
 
@@ -24,13 +25,13 @@ async function main() { // Ο βρόχος της συζήτησης
     if (text === "") continue; // Κενή γραμμή: ξαναρωτά
     if (text.toLowerCase() === "exit") break; // Έξοδος
     if (text === "/reset") { // Καθαρισμός συζήτησης
-      resetSession(USER_ID); // Ξεχνά ιστορικό και κράτηση
+      await resetSession(USER_ID); // Ξεχνά ιστορικό και κράτηση
       lastOptions = []; // Και τις παλιές επιλογές
       console.log("[Η συζήτηση καθάρισε]\n"); // Επιβεβαίωση
       continue; // Επόμενη γραμμή
     } // Τέλος του ελέγχου
     if (text === "/debug") { // Πληροφορίες αποσφαλμάτωσης
-      const info = getDebugInfo(USER_ID); // Κράτηση και πλήθος μηνυμάτων
+      const info = await getDebugInfo(USER_ID); // Κράτηση και πλήθος μηνυμάτων
       console.log(`[debug] booking: ${JSON.stringify(info.booking)}`); // Η τρέχουσα κράτηση
       console.log(`[debug] μηνύματα που στέλνονται: ${info.messagesSent} (1 system + ${info.messagesSent - 1} ιστορικό)\n`); // Πόσα στέλνονται
       continue; // Επόμενη γραμμή
@@ -49,6 +50,7 @@ async function main() { // Ο βρόχος της συζήτησης
   } // Τέλος του βρόχου
 
   rl.close(); // Κλείνει το terminal
+  await closeDb(); // Κλείνει τις συνδέσεις στη βάση (αλλιώς το Node περιμένει μέχρι να λήξουν)
   console.log("Αντίο!"); // Αποχαιρετισμός
 } // Τέλος της main
 

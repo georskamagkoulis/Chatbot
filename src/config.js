@@ -2,9 +2,7 @@
 
 // Το .env το φορτώνει ήδη το Node με την επιλογή --env-file=.env, οπότε εδώ απλώς διαβάζουμε το process.env.
 
-import { fileURLToPath } from "node:url"; // URL αρχείου → διαδρομή δίσκου (το better-sqlite3 θέλει διαδρομή)
-
-const REQUIRED = ["API_KEY", "BASE_URL", "MODEL"]; // Οι μεταβλητές χωρίς τις οποίες δεν γίνεται να ξεκινήσουμε
+const REQUIRED = ["API_KEY", "BASE_URL", "MODEL", "DATABASE_URL"]; // Οι μεταβλητές χωρίς τις οποίες δεν γίνεται να ξεκινήσουμε
 
 function readText(name) { // Διαβάζει μια μεταβλητή ως κείμενο, χωρίς κενά στις άκρες ("" αν λείπει)
   return (process.env[name] ?? "").trim(); // Το ?? δίνει "" όταν η μεταβλητή δεν υπάρχει καθόλου
@@ -79,7 +77,10 @@ function readTrustProxy() { // Μετατρέπει το TRUST_PROXY στη μο
 } // Τέλος της readTrustProxy
 const trustProxy = readTrustProxy(); // Η ρύθμιση
 
-const dbPath = readText("DB_PATH") || fileURLToPath(new URL("../data/chatbot.db", import.meta.url)); // Το αρχείο της βάσης (σχετική διαδρομή = από τον φάκελο που τρέχεις)
+const databaseUrl = readText("DATABASE_URL"); // postgres://χρήστης:κωδικός@host:5432/βάση (μυστικό: δεν τυπώνεται ποτέ)
+try { new URL(databaseUrl); } catch { fail("Το DATABASE_URL στο .env δεν είναι έγκυρη διεύθυνση (π.χ. postgres://user:pass@host:5432/db)"); } // Χωρίς να τυπώσουμε την τιμή: έχει μέσα τον κωδικό
+const databaseSsl = readText("DATABASE_SSL").toLowerCase(); // "" = αυτόματα, "true", "verify" ή "false" (εξήγηση στο db.js)
+if (!["", "true", "verify", "false"].includes(databaseSsl)) fail('Το DATABASE_SSL στο .env πρέπει να είναι κενό, "true", "verify" ή "false"'); // Τίποτα άλλο
 
 const allowedOrigins = readText("ALLOWED_ORIGINS") // Π.χ. "http://localhost:5173, https://mysite.gr"
   .split(",") // Σπάει στα κόμματα
@@ -97,7 +98,8 @@ export const config = { // Όλες οι ρυθμίσεις σε ένα σημε
   temperature, // Η θερμοκρασία
   timezone, // Η ζώνη ώρας
   businessFile: new URL("../data/business.json", import.meta.url), // Τα στοιχεία της επιχείρησης
-  dbPath, // Η βάση SQLite (κρατήσεις, μηνύματα, συζητήσεις). Τα τεστ βάζουν εδώ προσωρινό αρχείο
+  databaseUrl, // Η βάση PostgreSQL (κρατήσεις, μηνύματα, συζητήσεις). Τα τεστ βάζουν εδώ το TEST_DATABASE_URL
+  databaseSsl, // Πώς κρυπτογραφείται η σύνδεση με τη βάση
   retentionDays, // Μετά από τόσες μέρες τα μηνύματα σβήνονται
   rateLimitPerMin, // Όριο αιτημάτων ανά IP ανά λεπτό
   maxMessagesPerSessionDay, // Όριο μηνυμάτων ανά συζήτηση ανά 24ωρο

@@ -3,7 +3,7 @@
 import fs from "node:fs"; // Για ανάγνωση του business.json
 import { config } from "./config.js"; // Διαδρομές αρχείων και ζώνη ώρας
 import { logError } from "./log.js"; // Ασφαλές log σφαλμάτων
-import * as db from "./db.js"; // Οι κρατήσεις στη βάση SQLite
+import * as db from "./db.js"; // Οι κρατήσεις στη βάση PostgreSQL (όλες οι συναρτήσεις της είναι async)
 
 const MAX_DAYS_AHEAD = 14; // Κρατήσεις μόνο μέσα στις επόμενες 14 μέρες (σήμερα έως σήμερα + 13)
 const MAX_BOOKINGS_PER_SESSION = 2; // Το πολύ 2 επερχόμενα επιβεβαιωμένα ραντεβού ανά συζήτηση (κατά της «δέσμευσης» όλων των ωρών από έναν)
@@ -205,8 +205,8 @@ function findService(service, business) { // Βρίσκει την υπηρεσ�
   ) ?? null; // Η υπηρεσία ή null
 } // Τέλος της findService
 
-function freeSlots(date, business) { // Οι ελεύθερες ώρες μιας μέρας (χωρίς τις πιασμένες και όσες πέρασαν σήμερα)
-  const taken = db.getBookedTimes(date); // Οι πιασμένες ώρες, φρέσκες από τη βάση
+async function freeSlots(date, business) { // Οι ελεύθερες ώρες μιας μέρας (χωρίς τις πιασμένες και όσες πέρασαν σήμερα)
+  const taken = await db.getBookedTimes(date); // Οι πιασμένες ώρες, φρέσκες από τη βάση
   const now = nowParts(); // Η τρέχουσα στιγμή
   return slotTimes(business) // Όλες οι ώρες του ωραρίου
     .filter((time) => !taken.includes(time)) // Χωρίς τις πιασμένες
@@ -242,11 +242,11 @@ function requestedStatus(time, slots, business) { // Η κατάσταση τη�
   return { time: timeText, status: slots.includes(timeText) ? "ελεύθερη" : "κλεισμένη" }; // Ώρα του ωραρίου: ελεύθερη ή πιασμένη (ή πέρασε σήμερα)
 } // Τέλος της requestedStatus
 
-function getAvailableSlots({ date, time }, context) { // Οι ελεύθερες ώρες μιας μέρας (και, προαιρετικά, η κατάσταση μιας ώρας)
+async function getAvailableSlots({ date, time }, context) { // Οι ελεύθερες ώρες μιας μέρας (και, προαιρετικά, η κατάσταση μιας ώρας)
   const business = loadBusiness(); // Φρέσκα στοιχεία επιχείρησης
   const dateError = checkDate(date, business, context); // Έλεγχος ημερομηνίας
   if (dateError) return dateError; // Σφάλμα ως αποτέλεσμα (με έτοιμο customerText, αν αφορά τον πελάτη)
-  const slots = freeSlots(date, business); // Οι ελεύθερες ώρες, με φρέσκα δεδομένα
+  const slots = await freeSlots(date, business); // Οι ελεύθερες ώρες, με φρέσκα δεδομένα
   const result = { date, day: dayName(date), dateLabel: dateLabel(date), slots, slotsTable: twoColumns(slots) }; // Η μέρα, η ετικέτα για τον πελάτη, οι ώρες, και οι ίδιες σε 2 στήλες
   if (time !== undefined && time !== null && String(time).trim() !== "") result.requested = requestedStatus(time, slots, business); // Μόνο αν δόθηκε ώρα
   if (result.requested?.status === "κλεισμένη") result.replyToCustomer = takenReply(slots); // Έτοιμη απάντηση για τον πελάτη
@@ -261,7 +261,7 @@ function checkName(name) { // Όνομα πελάτη: μη κενό, έως 60 
   return null; // Όλα καλά
 } // Τέλος της checkName
 
-function createBooking({ name, service, date, time }, context) { // Ελέγχει και καταχωρεί μια κράτηση
+async function createBooking({ name, service, date, time }, context) { // Ελέγχει και καταχωρεί μια κράτηση
   const business = loadBusiness(); // Φρέσκα στοιχεία επιχείρησης
   const nameError = checkName(name); // Όνομα
   if (nameError) return { error: nameError }; // Σφάλμα ως αποτέλεσμα
@@ -285,12 +285,12 @@ function createBooking({ name, service, date, time }, context) { // Ελέγχε
   // (ευρετήριο uniq_active_slot). Έτσι η διαθεσιμότητα ελέγχεται ΠΑΝΤΑ τη στιγμή της εγγραφής, ακόμα και αν γράφουν δύο προγράμματα μαζί.
   const booking = { time: timeText, name: name.trim(), service: found.name }; // Η νέα κράτηση
   const nowTime = `${String(Math.floor(now.minutes / 60)).padStart(2, "0")}:${String(now.minutes % 60).padStart(2, "0")}`; // Π.χ. "09:05"
-  const saved = db.createBooking({ date, ...booking, sessionId: context?.sessionId ?? null, maxPerSession: MAX_BOOKINGS_PER_SESSION, now: { date: now.date, time: nowTime } }); // Όριο και INSERT σε μία συναλλαγή
+  const saved = await db.createBooking({ date, ...booking, sessionId: context?.sessionId ?? null, maxPerSession: MAX_BOOKINGS_PER_SESSION, now: { date: now.date, time: nowTime } }); // Όριο και INSERT σε μία συναλλαγή
   if (saved.limit) { // Η συζήτηση έχει ήδη 2 επερχόμενα ραντεβού (όσα πέρασαν δεν μετράνε)
     return { error: `Όριο ${MAX_BOOKINGS_PER_SESSION} ενεργών κρατήσεων ανά συζήτηση.`, customerText: `Από εδώ μπορείτε να έχετε έως ${MAX_BOOKINGS_PER_SESSION} ενεργά ραντεβού. Για περισσότερα, καλέστε μας στο ${business.phone}.` }; // Έτοιμο κείμενο για τον πελάτη
   } // Τέλος του ελέγχου
   if (saved.taken) { // Πιασμένη: ΔΕΝ κλείνουμε άλλη ώρα, δίνουμε τις ελεύθερες για να διαλέξει ο πελάτης
-    const slots = freeSlots(date, business); // Οι ελεύθερες ώρες της ίδιας μέρας
+    const slots = await freeSlots(date, business); // Οι ελεύθερες ώρες της ίδιας μέρας
     return { error: "Η ώρα είναι ήδη κλεισμένη", availableSlots: slots, slotsTable: twoColumns(slots), replyToCustomer: takenReply(slots) }; // Το σφάλμα, οι εναλλακτικές και η έτοιμη απάντηση
   } // Τέλος του ελέγχου
   return { ok: true, booking: { id: saved.id, date, ...booking }, dateLabel: dateLabel(date) }; // Επιτυχία, με τον αριθμό κράτησης και την ετικέτα για τον πελάτη
@@ -323,7 +323,7 @@ export function parseArguments(rawArgs) { // Τα ορίσματα έρχοντ�
   } // Τέλος του try/catch
 } // Τέλος της parseArguments
 
-export function runTool(name, args, context = {}) { // Τρέχει ένα tool από τη λίστα μας και επιστρέφει πάντα αντικείμενο· context.dateHints = οι ημέρες που ανέφερε ο πελάτης
+export async function runTool(name, args, context = {}) { // Τρέχει ένα tool από τη λίστα μας και επιστρέφει πάντα αντικείμενο· context.dateHints = οι ημέρες που ανέφερε ο πελάτης
   let result; // Το αποτέλεσμα
   if (!Object.hasOwn(TOOLS, name)) { // Μόνο δικά μας ονόματα (ποτέ eval, ποτέ π.χ. "constructor")
     result = { error: `Άγνωστο εργαλείο "${name}".` }; // Άγνωστο
@@ -331,7 +331,7 @@ export function runTool(name, args, context = {}) { // Τρέχει ένα tool 
     result = { error: "Τα ορίσματα δεν ήταν έγκυρο JSON αντικείμενο." }; // Το μοντέλο θα ξαναπροσπαθήσει
   } else { // Όλα καλά: τρέχει το tool
     try { // Κανένα σφάλμα δεν ρίχνει το πρόγραμμα
-      result = TOOLS[name](args, context); // Η κλήση
+      result = await TOOLS[name](args, context); // Η κλήση (με await: τα tools διαβάζουν και γράφουν στη βάση)
     } catch (error) { // Π.χ. πρόβλημα στη βάση
       logError(`tool ${name}`, error); // Οι λεπτομέρειες ΜΟΝΟ στο log, σύντομες και χωρίς κλειδιά
       result = { error: "Εσωτερικό σφάλμα. Πες στον πελάτη να δοκιμάσει σε λίγο ή να μας τηλεφωνήσει." }; // Στο μοντέλο (και άρα στον πελάτη) τίποτα από τα εσωτερικά του κώδικα

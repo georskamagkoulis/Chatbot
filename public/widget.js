@@ -1,6 +1,7 @@
 // widget.js — αυτόνομο widget συνομιλίας για το barbershop chatbot.
 // Ενσωμάτωση σε οποιαδήποτε σελίδα με ένα script tag:
 //   <script src="https://ο-server-σου/widget.js" data-api="https://ο-server-σου" defer></script>
+// Χωρίς data-api, το widget μιλά με τον server από τον οποίο φορτώθηκε το ίδιο το widget.js.
 // Προαιρετικά: data-title="..." για τον τίτλο και data-welcome="..." για το μήνυμα καλωσορίσματος.
 
 (function () { // Όλα μέσα σε μια συνάρτηση, ώστε καμία μεταβλητή μας να μη «διαρρέει» στη σελίδα που μας φιλοξενεί
@@ -18,10 +19,14 @@
   const TITLE = script.dataset.title || "Κράτηση ραντεβού"; // Ο τίτλος του παραθύρου
   const WELCOME = script.dataset.welcome || "Γεια σας! Είμαι ο ψηφιακός βοηθός του κουρείου. Ρωτήστε με για τιμές και ωράριο, ή κλείστε ραντεβού."; // Το πρώτο μήνυμα
   const ERROR_TEXT = "Συγγνώμη, δεν μπόρεσα να απαντήσω αυτή τη στιγμή. Δοκιμάστε ξανά σε λίγο ή καλέστε μας."; // Σε οποιοδήποτε σφάλμα
+  const TIMEOUT_TEXT = "Συγγνώμη, το bot αργεί να απαντήσει αυτή τη στιγμή. Δοκιμάστε ξανά σε λίγο ή καλέστε μας."; // Όταν περάσουν τα 90"
+  const TYPING_TEXT = "γράφει..."; // Η κανονική ένδειξη αναμονής
+  const SLOW_TEXT = "Το bot ξεκινά, δώσε μου λίγο..."; // Μετά από 3": ο server μάλλον «ξυπνά» (δωρεάν hosting που κοιμάται όταν δεν έχει κίνηση)
+  const SLOW_MS = 3_000; // Πότε αλλάζει η ένδειξη
   const STORAGE_KEY = "barbershop-chat-session"; // Το κλειδί στο localStorage
   const MAX_LENGTH = 500; // Ίδιο όριο με τον server
   const IDLE_MINUTES = 60; // Ίδιο με το CONVERSATION_IDLE_MINUTES του server: μετά από τόση αδράνεια η συζήτηση ξεκινά από την αρχή
-  const TIMEOUT_MS = 60_000; // Ο server μπορεί να καλέσει το μοντέλο αρκετές φορές· μετά από 60" εγκαταλείπουμε
+  const TIMEOUT_MS = 90_000; // Ένας server που «ξυπνά» θέλει έως ~1 λεπτό, και μετά μπορεί να καλέσει το μοντέλο αρκετές φορές· μετά από 90" εγκαταλείπουμε
 
   // ---------- 2) sessionId: ένα τυχαίο id ανά επισκέπτη ----------
 
@@ -173,7 +178,7 @@
   header.append(title, closeButton); // Στη μπάρα
 
   const log = el("div", { class: "log", role: "log", "aria-live": "polite", "aria-label": "Μηνύματα συνομιλίας" }); // Τα μηνύματα· οι αναγνώστες οθόνης διαβάζουν όσα προστίθενται
-  const typing = el("div", { class: "typing", hidden: "" }, "γράφει..."); // Η ένδειξη αναμονής
+  const typing = el("div", { class: "typing", hidden: "" }, TYPING_TEXT); // Η ένδειξη αναμονής
 
   const form = el("form", { class: "form" }); // Η φόρμα αποστολής (το Enter την υποβάλλει μόνο του)
   const input = el("input", { class: "input", type: "text", maxlength: String(MAX_LENGTH), placeholder: "Γράψτε το μήνυμά σας…", "aria-label": "Το μήνυμά σας", autocomplete: "off", enterkeyhint: "send" }); // Το πεδίο κειμένου
@@ -213,7 +218,12 @@
     scrollToBottom(); // Να φαίνονται
   } // Τέλος της addOptions
 
+  let slowTimer = null; // Ο χρονομετρητής των 3"
+
   function setWaiting(waiting) { // Αλλάζει την κατάσταση «περιμένουμε απάντηση»
+    clearTimeout(slowTimer); // Σταματά τον προηγούμενο χρονομετρητή (αν υπάρχει)
+    typing.textContent = TYPING_TEXT; // Πάντα ξεκινά από το «γράφει...»
+    if (waiting) slowTimer = setTimeout(() => { typing.textContent = SLOW_TEXT; }, SLOW_MS); // Αν αργήσει πάνω από 3", εξηγεί γιατί
     typing.hidden = !waiting; // Δείχνει ή κρύβει το «γράφει...»
     sendButton.disabled = waiting; // Δεν αφήνει δεύτερη αποστολή μέχρι να έρθει απάντηση
     log.setAttribute("aria-busy", String(waiting)); // Ενημερώνει τους αναγνώστες οθόνης
@@ -275,7 +285,7 @@
       addOptions(options); // Και τα κουμπιά, αν υπάρχουν
     } catch (error) { // Οποιοδήποτε σφάλμα
       console.error("[widget]", error); // Οι λεπτομέρειες μόνο στην κονσόλα του προγραμματιστή
-      addMessage(ERROR_TEXT, "bot", true); // Ευγενικό μήνυμα για τον πελάτη
+      addMessage(error?.name === "TimeoutError" ? TIMEOUT_TEXT : ERROR_TEXT, "bot", true); // Ευγενικό μήνυμα για τον πελάτη (ξεχωριστό όταν πέρασαν τα 90")
     } finally { // Σε κάθε περίπτωση
       lastActivity = Date.now(); // Η απάντηση ήρθε τώρα
       waiting = false; // Ξανά διαθέσιμο
@@ -346,6 +356,11 @@
     document.body.append(host); // Στο τέλος του body
   } // Τέλος της mount
 
+  function warmUp() { // GET /health μόλις φορτώσει η σελίδα: αν ο server «κοιμάται», ξυπνά όσο ο επισκέπτης διαβάζει τη σελίδα
+    fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(TIMEOUT_MS) }).catch(() => {}); // Η απάντηση δεν μας ενδιαφέρει· ούτε το σφάλμα (θα φανεί, αν χρειαστεί, στο πρώτο μήνυμα)
+  } // Τέλος της warmUp
+
+  warmUp(); // Αμέσως, πριν καν ανοίξει το παράθυρο
   if (document.body) mount(); // Η σελίδα έχει ήδη body (π.χ. script με defer ή στο τέλος του body)
   else document.addEventListener("DOMContentLoaded", mount); // Αλλιώς περιμένει να φορτώσει η σελίδα
 })(); // Τρέχει αμέσως
