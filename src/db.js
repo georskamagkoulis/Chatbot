@@ -87,7 +87,10 @@ db.exec(`
 const sql = {
   bookedTimes: db.prepare("SELECT time FROM bookings WHERE date = ? AND status = 'confirmed' ORDER BY time"),
   insertBooking: db.prepare("INSERT INTO bookings (date, time, name, service, session_id) VALUES (?, ?, ?, ?, ?)"),
-  countSessionBookings: db.prepare("SELECT COUNT(*) AS n FROM bookings WHERE session_id = ? AND status = 'confirmed'"),
+  // Μόνο τα επερχόμενα: από αύριο και μετά, ή σήμερα σε ώρα που δεν έχει περάσει. Τα "HH:MM" συγκρίνονται σωστά ως κείμενο
+  countSessionBookings: db.prepare(`SELECT COUNT(*) AS n FROM bookings
+                                    WHERE session_id = ? AND status = 'confirmed' AND (date > ? OR (date = ? AND time > ?))`),
+  isSessionIdle: db.prepare("SELECT updated_at < datetime('now', ?) AS idle FROM sessions WHERE id = ?"),
   cancelBooking: db.prepare("UPDATE bookings SET status = 'cancelled', cancelled_at = datetime('now') WHERE id = ? AND session_id = ? AND status = 'confirmed'"),
   llmCalls: db.prepare("SELECT calls FROM llm_usage WHERE day = ?"),
   addLlmCall: db.prepare("INSERT INTO llm_usage (day, calls) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET calls = calls + 1"),
@@ -117,15 +120,19 @@ export function getBookedTimes(date) { // Οι πιασμένες ώρες μι�
   return sql.bookedTimes.all(date).map((row) => row.time); // Κάθε γραμμή είναι { time }
 } // Τέλος της getBookedTimes
 
-export function countSessionBookings(sessionId) { // Πόσες επιβεβαιωμένες κρατήσεις έχει μια συζήτηση
-  return sql.countSessionBookings.get(sessionId).n; // Αριθμός
+export function countSessionBookings(sessionId, now) { // Πόσα επερχόμενα επιβεβαιωμένα ραντεβού έχει μια συζήτηση· now = { date: "YYYY-MM-DD", time: "HH:MM" }
+  return sql.countSessionBookings.get(sessionId, now.date, now.date, now.time).n; // Τα ραντεβού που πέρασαν δεν μετράνε
 } // Τέλος της countSessionBookings
 
 // Γράφει κράτηση· επιστρέφει { ok: true, id }, { ok: false, taken: true } ή { ok: false, limit: true }.
-// maxPerSession: πόσες επιβεβαιωμένες κρατήσεις επιτρέπονται στην ίδια συζήτηση (null = χωρίς όριο, π.χ. στο script εισαγωγής).
+// maxPerSession: πόσα επερχόμενα ραντεβού επιτρέπονται στην ίδια συζήτηση (null = χωρίς όριο, π.χ. στο script εισαγωγής).
+// now: { date, time } στη ζώνη ώρας του μαγαζιού· χρειάζεται μαζί με το maxPerSession, για να μη μετράνε τα ραντεβού που πέρασαν.
 // Μέτρηση και INSERT μέσα σε ΜΙΑ συναλλαγή: δύο ταυτόχρονα αιτήματα της ίδιας συζήτησης δεν περνούν και τα δύο το όριο.
-export const createBooking = db.transaction(({ date, time, name, service, sessionId = null, maxPerSession = null }) => {
-  if (sessionId !== null && maxPerSession !== null && countSessionBookings(sessionId) >= maxPerSession) return { ok: false, limit: true }; // Έφτασε το όριο
+export const createBooking = db.transaction(({ date, time, name, service, sessionId = null, maxPerSession = null, now = null }) => {
+  if (sessionId !== null && maxPerSession !== null) { // Ισχύει όριο
+    if (!now) throw new Error("createBooking: το maxPerSession χρειάζεται και now"); // Χωρίς «τώρα» θα μετρούσαμε και τα παλιά
+    if (countSessionBookings(sessionId, now) >= maxPerSession) return { ok: false, limit: true }; // Έφτασε το όριο
+  } // Τέλος του ελέγχου
   try { // ΔΕΝ ελέγχουμε πρώτα αν η ώρα είναι ελεύθερη: το αφήνουμε στη βάση, που το κάνει ατομικά (ακόμα και με δύο προγράμματα ταυτόχρονα)
     const info = sql.insertBooking.run(date, time, name, service, sessionId); // Η εγγραφή
     return { ok: true, id: Number(info.lastInsertRowid) }; // Το id της νέας κράτησης
@@ -199,6 +206,10 @@ export function getHistory(sessionId, limit = 50) { // Για το widget: μό�
 } // Τέλος της getHistory
 
 // ---------- 5) Κατάσταση συζήτησης (αντί για το Map στη μνήμη) ----------
+
+export function isSessionIdle(sessionId, idleMinutes) { // true αν η συζήτηση υπάρχει και δεν είχε κίνηση για τουλάχιστον idleMinutes
+  return sql.isSessionIdle.get(`-${idleMinutes} minutes`, sessionId)?.idle === 1; // Το updated_at αλλάζει σε κάθε μήνυμα· άγνωστη συζήτηση = όχι αδρανής
+} // Τέλος της isSessionIdle
 
 export function getSessionState(sessionId) { // Η αποθηκευμένη κατάσταση, ή null αν η συζήτηση δεν υπάρχει / δεν έχει κατάσταση
   const row = sql.getState.get(sessionId); // { state } ή undefined

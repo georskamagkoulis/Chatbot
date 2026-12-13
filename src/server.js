@@ -7,7 +7,7 @@ import helmet from "helmet"; // Κεφαλίδες ασφαλείας σε κά�
 import { rateLimit } from "express-rate-limit"; // Όριο αιτημάτων ανά IP
 import { config } from "./config.js"; // PORT, ALLOWED_ORIGINS και τα όρια
 import { handleMessage } from "./bot.js"; // Ο πυρήνας, ίδιος με του terminal
-import { getHistory, tryUseSessionMessage } from "./db.js"; // Το ιστορικό και ο μετρητής μηνυμάτων ανά συζήτηση
+import { getHistory, isSessionIdle, tryUseSessionMessage } from "./db.js"; // Το ιστορικό και ο μετρητής μηνυμάτων ανά συζήτηση
 import { nowParts } from "./tools.js"; // Η σημερινή ημερομηνία στη ζώνη ώρας του μαγαζιού
 import { logError } from "./log.js"; // Ασφαλές log σφαλμάτων
 
@@ -89,6 +89,7 @@ app.post("/chat", validateChat, sessionDailyLimit, async (req, res) => { // Σε
 app.get("/history", (req, res) => { // Τα τελευταία μηνύματα μιας συζήτησης, για να τα ξαναδείξει το widget όταν ανοίγει
   const error = validateSessionId(req.query.sessionId); // Ο ίδιος έλεγχος με το /chat
   if (error) return res.status(400).json({ error }); // 400 με συγκεκριμένο μήνυμα
+  if (isSessionIdle(req.query.sessionId, config.conversationIdleMinutes)) return res.json({ messages: [] }); // Αδρανής συζήτηση: το widget ξεκινά καθαρό (σβήνεται στο επόμενο μήνυμα)
   res.json({ messages: getHistory(req.query.sessionId, HISTORY_LIMIT) }); // Μόνο user/assistant με κείμενο: ποτέ tools, ποτέ σημειώσεις του κώδικα
 }); // Τέλος του /history
 

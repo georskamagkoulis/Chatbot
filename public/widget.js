@@ -20,6 +20,7 @@
   const ERROR_TEXT = "Συγγνώμη, δεν μπόρεσα να απαντήσω αυτή τη στιγμή. Δοκιμάστε ξανά σε λίγο ή καλέστε μας."; // Σε οποιοδήποτε σφάλμα
   const STORAGE_KEY = "barbershop-chat-session"; // Το κλειδί στο localStorage
   const MAX_LENGTH = 500; // Ίδιο όριο με τον server
+  const IDLE_MINUTES = 60; // Ίδιο με το CONVERSATION_IDLE_MINUTES του server: μετά από τόση αδράνεια η συζήτηση ξεκινά από την αρχή
   const TIMEOUT_MS = 60_000; // Ο server μπορεί να καλέσει το μοντέλο αρκετές φορές· μετά από 60" εγκαταλείπουμε
 
   // ---------- 2) sessionId: ένα τυχαίο id ανά επισκέπτη ----------
@@ -249,7 +250,21 @@
     return true; // Ξεκίνησε
   } // Τέλος της sendText
 
+  // ---------- 6α) Αδράνεια: μετά από IDLE_MINUTES χωρίς μήνυμα, καθαρή οθόνη ----------
+  // Για σελίδα που έμεινε ανοιχτή. Σε νέα επίσκεψη το /history επιστρέφει ήδη κενό, και ο server σβήνει την παλιά συζήτηση στο επόμενο μήνυμα.
+
+  let lastActivity = Date.now(); // Η τελευταία φορά που στάλθηκε ή ήρθε μήνυμα
+
+  function clearIfIdle() { // Αν πέρασε η ώρα, σβήνει τα μηνύματα από την οθόνη και ξαναδείχνει το καλωσόρισμα
+    if (!historyRequested || Date.now() - lastActivity < IDLE_MINUTES * 60_000) return; // Δεν έχει ανοίξει ακόμα, ή η συζήτηση είναι πρόσφατη
+    log.replaceChildren(); // Όλα τα παλιά μηνύματα και κουμπιά (το «γράφει...» ξαναμπαίνει όταν χρειαστεί)
+    addMessage(WELCOME, "bot"); // Από την αρχή
+    lastActivity = Date.now(); // Νέα συζήτηση
+  } // Τέλος της clearIfIdle
+
   async function talk(message) { // Η πραγματική αποστολή και η εμφάνιση της απάντησης
+    clearIfIdle(); // Αν το παράθυρο έμεινε ανοιχτό πάνω από μία ώρα, το νέο μήνυμα ξεκινά καθαρή συζήτηση (όπως και στον server)
+    lastActivity = Date.now(); // Κίνηση
     waiting = true; // Από εδώ και πέρα δεν δεχόμαστε δεύτερη αποστολή
     removeOptions(); // Τα κουμπιά της προηγούμενης απάντησης εξαφανίζονται (είτε πατήθηκαν είτε γράφτηκε κάτι άλλο)
     addMessage(message, "user"); // Το μήνυμα του χρήστη στην οθόνη
@@ -262,6 +277,7 @@
       console.error("[widget]", error); // Οι λεπτομέρειες μόνο στην κονσόλα του προγραμματιστή
       addMessage(ERROR_TEXT, "bot", true); // Ευγενικό μήνυμα για τον πελάτη
     } finally { // Σε κάθε περίπτωση
+      lastActivity = Date.now(); // Η απάντηση ήρθε τώρα
       waiting = false; // Ξανά διαθέσιμο
       setWaiting(false); // Κρύβει το «γράφει...» και ενεργοποιεί το κουμπί
       input.focus(); // Ο κέρσορας πίσω στο πεδίο
@@ -288,7 +304,8 @@
     historyRequested = true; // Όχι δεύτερη φορά
     waiting = true; // Όσο φορτώνει, δεν στέλνεται μήνυμα (θα έμπαινε σε λάθος σειρά)
     setWaiting(true); // «γράφει...» και απενεργοποιημένο κουμπί
-    const messages = await fetchHistory(); // Από τον server
+    const messages = await fetchHistory(); // Από τον server (κενό αν η συζήτηση έμεινε αδρανής πάνω από μία ώρα)
+    lastActivity = Date.now(); // Μετράμε από τώρα
     addMessage(WELCOME, "bot"); // Πάντα πρώτο το καλωσόρισμα
     for (const m of messages) { // Κάθε παλιό μήνυμα
       if (typeof m?.text === "string" && (m.role === "user" || m.role === "assistant")) addMessage(m.text, m.role === "user" ? "user" : "bot"); // Με textContent, όπως όλα
@@ -305,6 +322,7 @@
     launcher.setAttribute("aria-expanded", "true"); // Για αναγνώστες οθόνης
     launcher.setAttribute("aria-label", "Κλείσιμο συνομιλίας"); // Το κουμπί τώρα κλείνει
     if (!historyRequested) loadHistory(); // Την πρώτη φορά: καλωσόρισμα και η προηγούμενη συζήτηση από τον server
+    else if (!waiting) clearIfIdle(); // Αργότερα: αν πέρασε μία ώρα χωρίς μήνυμα, καθαρή οθόνη
     input.focus(); // Έτοιμο για γράψιμο
   } // Τέλος της open
 

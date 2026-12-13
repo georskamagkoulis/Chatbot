@@ -64,6 +64,7 @@ const rateLimitPerMin = readPositiveInt("RATE_LIMIT_PER_MIN", 20); // Αιτήμ
 const maxMessagesPerSessionDay = readPositiveInt("MAX_MESSAGES_PER_SESSION_DAY", 100); // Μηνύματα ανά sessionId ανά 24ωρο
 const maxLlmCallsPerDay = readPositiveInt("MAX_LLM_CALLS_PER_DAY", 1000); // Συνολικές κλήσεις στο μοντέλο ανά ημέρα (όλοι οι χρήστες μαζί)
 const maxTokens = readPositiveInt("MAX_TOKENS", 300); // Μέγιστο μήκος κάθε απάντησης του μοντέλου (tokens)
+const conversationIdleMinutes = readPositiveInt("CONVERSATION_IDLE_MINUTES", 60); // Μετά από τόση αδράνεια η συζήτηση ξεκινά από την αρχή
 
 // TRUST_PROXY: χρειάζεται ΜΟΝΟ όταν ο server τρέχει πίσω από reverse proxy (Nginx, Render, Railway, Cloudflare κ.λπ.).
 // Τότε όλα τα αιτήματα έρχονται από την IP του proxy, και η πραγματική IP του επισκέπτη είναι στην κεφαλίδα X-Forwarded-For.
@@ -102,5 +103,6 @@ export const config = { // Όλες οι ρυθμίσεις σε ένα σημε
   maxMessagesPerSessionDay, // Όριο μηνυμάτων ανά συζήτηση ανά 24ωρο
   maxLlmCallsPerDay, // Συνολικό ημερήσιο όριο κλήσεων στο μοντέλο
   maxTokens, // max_tokens σε κάθε κλήση
+  conversationIdleMinutes, // Λεπτά αδράνειας μέχρι να «καθαρίσει» η συζήτηση
   trustProxy, // false, αριθμός proxy ή λίστα IP
 }; // Τέλος των ρυθμίσεων

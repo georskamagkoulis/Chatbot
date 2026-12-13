@@ -136,6 +136,7 @@ async function runConversationLoop(session, business, text, dateHints) { // Ο �
 } // Τέλος της runConversationLoop
 
 export async function handleMessage(userId, text) { // Η μόνη συνάρτηση που χρειάζεται ένα κανάλι
+  if (db.isSessionIdle(userId, config.conversationIdleMinutes)) db.deleteSession(userId); // Πάνω από μία ώρα (προεπιλογή) χωρίς κίνηση: νέα συζήτηση. Οι κρατήσεις μένουν
   const session = loadSession(userId); // Κατάσταση και ιστορικό από τη βάση
   const userMessage = { role: "user", content: text }; // Το νέο μήνυμα
   record(session, userMessage); // Στη βάση αποθηκεύεται ΑΥΤΟ που έγραψε ο πελάτης (χωρίς τις σημειώσεις του κώδικα)

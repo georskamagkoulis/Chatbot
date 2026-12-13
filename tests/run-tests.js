@@ -255,6 +255,15 @@ function codeChecks() { // Επιστρέφει λίστα { name, pass }
   check("Όριο 2 ενεργών κρατήσεων ανά συζήτηση: η 3η απορρίπτεται", b1.ok && b2.ok && b3.error?.startsWith("Όριο 2") && !dbModule.getBookedTimes(openDate).includes("11:00")); // Η 3η δεν γράφτηκε
   check("Μετά από ακύρωση, η συζήτηση ξανακλείνει", cancelBooking(b1.booking.id, limitCtx.sessionId) && tryBook("11:00").ok === true); // Μετράνε μόνο οι confirmed
   writeBookings({}); // Καθαρές κρατήσεις
+  const pastNow = nowParts(); // Τώρα, στη ζώνη ώρας του μαγαζιού
+  const nowHHMM = `${String(Math.floor(pastNow.minutes / 60)).padStart(2, "0")}:${String(pastNow.minutes % 60).padStart(2, "0")}`; // Π.χ. "14:05"
+  dbModule.createBooking({ date: addDays(pastNow.date, -1), time: "10:00", name: "Χθες", service: "Κούρεμα", sessionId: limitCtx.sessionId }); // Ραντεβού που πέρασε (χθες)
+  dbModule.createBooking({ date: addDays(pastNow.date, -3), time: "18:00", name: "Προχθές", service: "Γένια", sessionId: limitCtx.sessionId }); // Κι άλλο που πέρασε
+  if (pastNow.minutes > 0) dbModule.createBooking({ date: pastNow.date, time: "00:00", name: "Σήμερα νωρίτερα", service: "Κούρεμα", sessionId: limitCtx.sessionId }); // Σήμερα, αλλά η ώρα πέρασε
+  check("Τα ραντεβού που πέρασαν δεν μετράνε στο όριο", dbModule.countSessionBookings(limitCtx.sessionId, { date: pastNow.date, time: nowHHMM }) === 0); // Μόνο επερχόμενα
+  const p1 = tryBook("10:00"), p2 = tryBook("10:30"), p3 = tryBook("11:00"); // Παρά τα παλιά, χωράνε 2 νέα
+  check("Με παλιά ραντεβού στη συζήτηση: 2 νέα περνούν, το 3ο απορρίπτεται", p1.ok === true && p2.ok === true && p3.error?.startsWith("Όριο 2") === true); // Το όριο αφορά τα επερχόμενα
+  writeBookings({}); // Καθαρές κρατήσεις
   check("Όνομα με χαρακτήρα ελέγχου (\\n) → σφάλμα", tryBook("12:00", { name: "Α\nB" }).error?.includes("μη επιτρεπτούς") === true); // Αλλαγή γραμμής
   check("Όνομα με αόρατο χαρακτήρα κατεύθυνσης (U+202E) → σφάλμα", tryBook("12:00", { name: "Ana\u202Etxt" }).error?.includes("μη επιτρεπτούς") === true); // Αντιστροφή κειμένου
   check("Όνομα 61 χαρακτήρων → σφάλμα, 60 → εντάξει", tryBook("12:00", { name: "α".repeat(61) }).error?.includes("πολύ μεγάλο") === true && tryBook("12:00", { name: "α".repeat(60) }).ok === true); // Όριο ακριβώς στα 60
@@ -497,6 +506,17 @@ console.log("\nΜέρος 1β: το bot δεν κρατά κατάσταση σ�
   const limited = await handleMessage(id, "Γεια σας, τι ώρες είστε ανοιχτά;"); // Ερώτηση που κανονικά πάει στο μοντέλο
   config.maxLlmCallsPerDay = savedMax; // Επαναφορά
   statelessChecks.push({ name: "MAX_LLM_CALLS_PER_DAY: σταθερό μήνυμα χωρίς κλήση στο LLM", pass: limited.reply.includes("δεν είναι διαθέσιμος για σήμερα") && getLlmCalls(nowParts().date) === callsBefore }); // Ο μετρητής δεν άλλαξε = καμία κλήση
+  const setUpdated = (minutes) => db.prepare("UPDATE sessions SET updated_at = datetime('now', ?) WHERE id = ?").run(`-${minutes} minutes`, id); // «Πάει πίσω» την τελευταία κίνηση
+  const keepBooking = dbModule.createBooking({ date: addDays(nowParts().date, 1), time: "23:59", name: "Μένει", service: "Κούρεμα", sessionId: id }); // Κράτηση της συζήτησης
+  setUpdated(30); // 30 λεπτά χωρίς κίνηση
+  statelessChecks.push({ name: "Συζήτηση 30 λεπτών δεν είναι αδρανής", pass: dbModule.isSessionIdle(id, 60) === false && getHistory(id).length > 0 }); // Μένει
+  setUpdated(61); // 61 λεπτά χωρίς κίνηση
+  statelessChecks.push({ name: "Συζήτηση 61 λεπτών είναι αδρανής, άγνωστη συζήτηση όχι", pass: dbModule.isSessionIdle(id, 60) === true && dbModule.isSessionIdle("test-no-such-session", 60) === false }); // Όριο της μίας ώρας
+  config.maxLlmCallsPerDay = getLlmCalls(nowParts().date); // Πάλι χωρίς μοντέλο
+  await handleMessage(id, "Γεια ξανά"); // Νέο μήνυμα μετά από μία ώρα
+  config.maxLlmCallsPerDay = savedMax; // Επαναφορά
+  statelessChecks.push({ name: "Μετά από 1 ώρα αδράνειας η συζήτηση ξεκινά καθαρή", pass: getHistory(id).length === 2 && getHistory(id)[0].text === "Γεια ξανά" && getSessionState(id)?.pendingRequest == null }); // Μόνο το νέο ζεύγος
+  statelessChecks.push({ name: "Ο καθαρισμός αφήνει τις κρατήσεις της συζήτησης", pass: cancelBooking(keepBooking.id, id) === true }); // Ακυρώνεται ακόμα από την ίδια συζήτηση
   resetSession(id); // Η εντολή /reset
   statelessChecks.push({ name: "Το resetSession σβήνει μηνύματα και κατάσταση", pass: getHistory(id).length === 0 && getSessionState(id) === null }); // Καθαρό
   for (const c of statelessChecks) { // Αποτελέσματα

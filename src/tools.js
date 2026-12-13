@@ -6,7 +6,7 @@ import { logError } from "./log.js"; // Ασφαλές log σφαλμάτων
 import * as db from "./db.js"; // Οι κρατήσεις στη βάση SQLite
 
 const MAX_DAYS_AHEAD = 14; // Κρατήσεις μόνο μέσα στις επόμενες 14 μέρες (σήμερα έως σήμερα + 13)
-const MAX_BOOKINGS_PER_SESSION = 2; // Το πολύ 2 επιβεβαιωμένες κρατήσεις ανά συζήτηση (κατά της «δέσμευσης» όλων των ωρών από έναν)
+const MAX_BOOKINGS_PER_SESSION = 2; // Το πολύ 2 επερχόμενα επιβεβαιωμένα ραντεβού ανά συζήτηση (κατά της «δέσμευσης» όλων των ωρών από έναν)
 const MAX_NAME_LENGTH = 60; // Μέγιστο μήκος ονόματος
 const INVISIBLE_CHARS = /[\p{Cc}\p{Cf}]/u; // Χαρακτήρες ελέγχου (\n, \t, \u0000…) και αόρατοι χαρακτήρες μορφοποίησης (π.χ. αντιστροφή κατεύθυνσης κειμένου)
 
@@ -284,8 +284,9 @@ function createBooking({ name, service, date, time }, context) { // Ελέγχε
   // Καμία προηγούμενη ανάγνωση «είναι ελεύθερη;»: δοκιμάζουμε απευθείας την εγγραφή και η βάση αρνείται αν η ώρα έχει ενεργή κράτηση
   // (ευρετήριο uniq_active_slot). Έτσι η διαθεσιμότητα ελέγχεται ΠΑΝΤΑ τη στιγμή της εγγραφής, ακόμα και αν γράφουν δύο προγράμματα μαζί.
   const booking = { time: timeText, name: name.trim(), service: found.name }; // Η νέα κράτηση
-  const saved = db.createBooking({ date, ...booking, sessionId: context?.sessionId ?? null, maxPerSession: MAX_BOOKINGS_PER_SESSION }); // Όριο και INSERT σε μία συναλλαγή
-  if (saved.limit) { // Η συζήτηση έχει ήδη 2 επιβεβαιωμένες κρατήσεις
+  const nowTime = `${String(Math.floor(now.minutes / 60)).padStart(2, "0")}:${String(now.minutes % 60).padStart(2, "0")}`; // Π.χ. "09:05"
+  const saved = db.createBooking({ date, ...booking, sessionId: context?.sessionId ?? null, maxPerSession: MAX_BOOKINGS_PER_SESSION, now: { date: now.date, time: nowTime } }); // Όριο και INSERT σε μία συναλλαγή
+  if (saved.limit) { // Η συζήτηση έχει ήδη 2 επερχόμενα ραντεβού (όσα πέρασαν δεν μετράνε)
     return { error: `Όριο ${MAX_BOOKINGS_PER_SESSION} ενεργών κρατήσεων ανά συζήτηση.`, customerText: `Από εδώ μπορείτε να έχετε έως ${MAX_BOOKINGS_PER_SESSION} ενεργά ραντεβού. Για περισσότερα, καλέστε μας στο ${business.phone}.` }; // Έτοιμο κείμενο για τον πελάτη
   } // Τέλος του ελέγχου
   if (saved.taken) { // Πιασμένη: ΔΕΝ κλείνουμε άλλη ώρα, δίνουμε τις ελεύθερες για να διαλέξει ο πελάτης
