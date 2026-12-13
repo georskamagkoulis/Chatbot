@@ -1,0 +1,120 @@
+# Δοκιμή επαναφοράς: παίρνει το πιο πρόσφατο πετυχημένο backup του «Αντίγραφο βάσης», το αποκρυπτογραφεί,
+# το επαναφέρει σε μια ΠΡΟΣΩΡΙΝΗ PostgreSQL μέσα στο job και τρέχει το scripts/restore-check.sql.
+# Αν περάσει, ξέρουμε ότι τα backups ανοίγουν με τη φράση και ότι η βάση επανέρχεται πλήρης και λειτουργική.
+#
+# Δεν αγγίζει ποτέ τη βάση παραγωγής: χρειάζεται μόνο το μυστικό BACKUP_PASSPHRASE (όχι το DATABASE_URL).
+# Δεν ανεβάζει τίποτα: η αποκρυπτογραφημένη βάση σβήνεται μαζί με το job. Στο log γράφονται μόνο πλήθη και ημερομηνίες.
+# Εκτέλεση: Actions → «Δοκιμή επαναφοράς» → Run workflow. Τρέχει και μόνο του την 1η κάθε μήνα.
+name: Δοκιμή επαναφοράς
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 1 * *"   # 1η κάθε μήνα, 03:00 UTC (δύο ώρες μετά το νυχτερινό backup)
+
+permissions:
+  contents: read           # Για το scripts/restore-check.sql
+  actions: read            # Για να βρει και να κατεβάσει το artifact του backup
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PG_MAJOR: "18"       # Ίδια έκδοση με τη βάση παραγωγής (Neon: PostgreSQL 18)
+      # Η προσωρινή βάση του job (όχι μυστικό: ζει μόνο όσο τρέχει το job)
+      RESTORE_URL: postgres://postgres:restore@localhost:5432/restore_check
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: restore
+          POSTGRES_DB: restore_check
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Έλεγχος μυστικού
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          if [ -z "$BACKUP_PASSPHRASE" ]; then
+            echo "::error::Λείπει το μυστικό BACKUP_PASSPHRASE (Settings → Secrets and variables → Actions)"
+            exit 1
+          fi
+
+      - name: Λήψη του κώδικα (για το scripts/restore-check.sql)
+        uses: actions/checkout@v4
+
+      - name: Λήψη του πιο πρόσφατου backup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Το πιο πρόσφατο πετυχημένο run του db-backup.yml
+          read -r RUN_ID CREATED < <(gh run list --repo "$REPO" --workflow db-backup.yml --status success --limit 1 \
+                                       --json databaseId,createdAt --jq '.[0] | "\(.databaseId) \(.createdAt)"')
+          if [ -z "${RUN_ID:-}" ] || [ "$RUN_ID" = "null" ]; then
+            echo "::error::Δεν βρέθηκε πετυχημένο backup. Τρέξε πρώτα το «Αντίγραφο βάσης»."
+            exit 1
+          fi
+          echo "Backup: run $RUN_ID, από $CREATED"
+          # Προειδοποίηση αν το backup είναι παλιό (τα νυχτερινά πρέπει να είναι < 2 ημερών)
+          AGE_H=$(( ( $(date -u +%s) - $(date -u -d "$CREATED" +%s) ) / 3600 ))
+          if [ "$AGE_H" -gt 48 ]; then
+            echo "::warning::Το πιο πρόσφατο backup είναι ${AGE_H} ωρών. Τρέχει το νυχτερινό «Αντίγραφο βάσης»;"
+          fi
+          gh run download "$RUN_ID" --repo "$REPO" --dir "$RUNNER_TEMP/backup"
+          FILE=$(find "$RUNNER_TEMP/backup" -name '*.dump.gpg' | head -n 1)
+          [ -n "$FILE" ] || { echo "::error::Το artifact δεν έχει αρχείο .dump.gpg (ίσως έληξε)"; exit 1; }
+          echo "BACKUP_FILE=$FILE" >> "$GITHUB_ENV"
+          echo "BACKUP_RUN=$RUN_ID" >> "$GITHUB_ENV"
+          echo "BACKUP_CREATED=$CREATED" >> "$GITHUB_ENV"
+          ls -lh "$FILE"
+
+      - name: Εγκατάσταση pg_restore ${{ env.PG_MAJOR }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq "postgresql-client-${PG_MAJOR}"
+
+      - name: Αποκρυπτογράφηση
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          # Με λάθος φράση το gpg αποτυγχάνει εδώ: σημαίνει ότι η φράση άλλαξε μετά το backup
+          gpg --batch --pinentry-mode loopback --passphrase-fd 3 \
+              --output "$RUNNER_TEMP/chatbot.dump" --decrypt "$BACKUP_FILE" 3<<<"$BACKUP_PASSPHRASE"
+          ls -lh "$RUNNER_TEMP/chatbot.dump"
+
+      - name: Επαναφορά στην προσωρινή βάση
+        run: |
+          set -euo pipefail
+          BIN="/usr/lib/postgresql/${PG_MAJOR}/bin"
+          "$BIN/pg_restore" --no-owner --no-privileges --exit-on-error --dbname "$RESTORE_URL" "$RUNNER_TEMP/chatbot.dump"
+          rm -f "$RUNNER_TEMP/chatbot.dump"   # Τα δεδομένα είναι πλέον μόνο στην προσωρινή βάση
+
+      - name: Έλεγχοι (scripts/restore-check.sql)
+        run: |
+          set -euo pipefail
+          BIN="/usr/lib/postgresql/${PG_MAJOR}/bin"
+          "$BIN/psql" "$RESTORE_URL" -v ON_ERROR_STOP=1 -f scripts/restore-check.sql | tee "$RUNNER_TEMP/check.txt"
+          {
+            echo "## Δοκιμή επαναφοράς: ✅ πέρασε"
+            echo ""
+            echo "Backup: run \`$BACKUP_RUN\`, από $BACKUP_CREATED"
+            echo ""
+            echo '```'
+            cat "$RUNNER_TEMP/check.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
