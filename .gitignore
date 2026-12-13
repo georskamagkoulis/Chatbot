@@ -6,3 +6,6 @@ node_modules/
 data/bookings.json
 # Η βάση SQLite και τα αρχεία WAL της (chatbot.db, chatbot.db-wal, chatbot.db-shm) — δεδομένα πελατών, όχι κώδικας
 data/*.db*
+.neon
+# Log των τεστ (npm test 2> tests/log.txt)
+tests/log.txt
