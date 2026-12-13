@@ -10,7 +10,10 @@
     "start": "node src/server.js",
     "dev": "node --env-file=.env src/server.js",
     "cli": "node --env-file=.env src/cli.js",
-    "test": "node --env-file=.env tests/run-tests.js",
+    "test": "node --env-file=.env tests/run-tests.js all",
+    "test:offline": "node --env-file=.env tests/run-tests.js offline",
+    "test:llm": "node --env-file=.env tests/run-tests.js llm",
+    "check-config": "node scripts/check-config.js",
     "import-bookings": "node --env-file=.env scripts/import-bookings.js"
   },
   "dependencies": {

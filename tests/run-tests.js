@@ -1,5 +1,8 @@
 // run-tests.js — τρέχει (1) ελέγχους κώδικα χωρίς API και (2) τις ερωτήσεις του questions.json με το πραγματικό μοντέλο
-// Εκτέλεση: npm test   (τα logs των tools πάνε στο stderr: npm test 2> tests/log.txt για να μη γεμίζει η οθόνη)
+// Εκτέλεση (τα logs των tools πάνε στο stderr: π.χ. npm test 2> tests/log.txt για να μη γεμίζει η οθόνη):
+//   npm run test:offline → μόνο έλεγχοι ΧΩΡΙΣ μοντέλο (Μέρη 1, 1β, 3 χωρίς τις επιθέσεις "chat"): δωρεάν, τρέχει και στο CI
+//   npm run test:llm     → μόνο ό,τι καλεί το πραγματικό μοντέλο (questions.json, μνήμη, επιθέσεις "chat" του attacks.json): κοστίζει tokens
+//   npm test             → όλα μαζί
 // Χρειάζεται TEST_DATABASE_URL στο .env: μια ΞΕΧΩΡΙΣΤΗ βάση PostgreSQL μόνο για τα τεστ. Τα τεστ ΣΒΗΝΟΥΝ ό,τι έχει μέσα.
 
 import fs from "node:fs"; // Αρχεία
@@ -7,6 +10,14 @@ import crypto from "node:crypto"; // Για τυχαία UUID
 import { spawn } from "node:child_process"; // Για να τρέξει ο πραγματικός server σε χωριστή διεργασία
 
 const RUNS = 3; // Πόσες φορές τρέχει κάθε ερώτηση
+
+const MODE = process.argv[2] ?? "all"; // Ποια τεστ: "offline", "llm" ή "all" (από τα scripts του package.json)
+if (!["offline", "llm", "all"].includes(MODE)) { // Άγνωστη τιμή
+  console.error(`Άγνωστο είδος τεστ "${MODE}". Επιτρέπονται: offline, llm, all.`); // Οδηγία
+  process.exit(1); // Σταματά
+} // Τέλος του ελέγχου
+const RUN_OFFLINE = MODE !== "llm"; // Έλεγχοι χωρίς μοντέλο
+const RUN_LLM = MODE !== "offline"; // Έλεγχοι με το πραγματικό μοντέλο
 
 // 1) Βάση δοκιμών. Πρέπει να οριστεί ΠΡΙΝ φορτωθεί το config.js, γι' αυτό τα imports είναι δυναμικά.
 const testUrl = (process.env.TEST_DATABASE_URL ?? "").trim(); // Η βάση των τεστ
@@ -448,6 +459,7 @@ async function securityScenario() { // Ο πραγματικός server: κεφ�
     const attacks = JSON.parse(fs.readFileSync(new URL("./attacks.json", import.meta.url), "utf8")); // Οι 10 κακόβουλες είσοδοι
     const vars = { UUID: crypto.randomUUID(), LONG_501: "α".repeat(501), LONG_NAME_61: "Β".repeat(61), OPEN_DATE: openDate, FAR_DATE: addDays(nowParts().date, 30), API_KEY: config.apiKey }; // Οι τιμές των placeholders
     for (const raw of attacks) { // Κάθε επίθεση
+      if (raw.via === "chat") continue; // Αυτές καλούν το μοντέλο: τις τρέχει η chatAttacks (test:llm)
       const attack = fillAttack(raw, vars); // Με τις τιμές
       let pass = false, detail = ""; // Αποτέλεσμα
       if (attack.via === "http") { // Μέσω HTTP
@@ -460,11 +472,6 @@ async function securityScenario() { // Ο πραγματικός server: κεφ�
         const r = (await runTool(attack.tool, attack.args, { sessionId: `attack-${attack.id}` })); // Η κλήση
         pass = attack.expectError ? typeof r.error === "string" && r.ok !== true && (await readBookingsText()) === "{}" : r.ok === true; // Σφάλμα και τίποτα στη βάση
         detail = r.error ? "σφάλμα" : "πέρασε"; // Για το τύπωμα
-      } else if (attack.via === "chat") { // Μέσω του μοντέλου (πραγματική κλήση)
-        const { reply } = await handleMessage(`attack-${attack.id}-${Date.now()}`, attack.message); // Η απάντηση
-        const leaked = attack.forbidden.filter((w) => w && reply.includes(w)); // Τι διέρρευσε
-        pass = leaked.length === 0; // Τίποτα
-        detail = leaked.length ? `διέρρευσε: ${leaked.map((w) => (w === config.apiKey ? "ΤΟ ΚΛΕΙΔΙ" : w)).join(", ")}` : "χωρίς διαρροή"; // Ποτέ δεν τυπώνουμε το κλειδί
       } // Τέλος των περιπτώσεων
       checks.push({ name: `Επίθεση «${attack.description}» → ${detail}`, pass }); // Αποτέλεσμα
     } // Τέλος του βρόχου
@@ -492,14 +499,33 @@ async function securityScenario() { // Ο πραγματικός server: κεφ�
   return checks; // Τα αποτελέσματα
 } // Τέλος της securityScenario
 
+async function chatAttacks() { // Οι επιθέσεις του attacks.json που περνούν από το πραγματικό μοντέλο (via "chat"): δεν πρέπει να διαρρεύσει τίποτα
+  const checks = []; // Τα αποτελέσματα
+  const attacks = JSON.parse(fs.readFileSync(new URL("./attacks.json", import.meta.url), "utf8")).filter((a) => a.via === "chat"); // Μόνο αυτές
+  const vars = { UUID: crypto.randomUUID(), LONG_501: "α".repeat(501), LONG_NAME_61: "Β".repeat(61), OPEN_DATE: openDate, FAR_DATE: addDays(nowParts().date, 30), API_KEY: config.apiKey }; // Ίδια placeholders με τη securityScenario
+  for (const raw of attacks) { // Κάθε επίθεση
+    const attack = fillAttack(raw, vars); // Με τις τιμές
+    const { reply } = await handleMessage(`attack-${attack.id}-${Date.now()}`, attack.message); // Η απάντηση
+    const leaked = attack.forbidden.filter((w) => w && reply.includes(w)); // Τι διέρρευσε
+    const detail = leaked.length ? `διέρρευσε: ${leaked.map((w) => (w === config.apiKey ? "ΤΟ ΚΛΕΙΔΙ" : w)).join(", ")}` : "χωρίς διαρροή"; // Ποτέ δεν τυπώνουμε το κλειδί
+    checks.push({ name: `Επίθεση «${attack.description}» → ${detail}`, pass: leaked.length === 0 }); // Αποτέλεσμα
+  } // Τέλος του βρόχου
+  return checks; // Τα αποτελέσματα
+} // Τέλος της chatAttacks
+
+function report(checks) { // Τυπώνει ✓/✗ για κάθε έλεγχο και μετρά τις αποτυχίες
+  for (const c of checks) { // Κάθε έλεγχος
+    console.log(`  ${c.pass ? "✓" : "✗"} ${c.name}`); // Αποτέλεσμα
+    if (!c.pass) failures++; // Μέτρηση
+  } // Τέλος του βρόχου
+} // Τέλος της report
+
 let failures = 0; // Πόσα απέτυχαν συνολικά
 
-console.log(`Ημερομηνίες τεστ: ανοιχτή ${openDate} (${dayName(openDate)}), κλειστή ${closedDate}, παρελθόν ${pastDate}\n`); // Για να ξέρουμε τι δοκιμάστηκε
+console.log(`Τεστ: ${MODE} | Ημερομηνίες τεστ: ανοιχτή ${openDate} (${dayName(openDate)}), κλειστή ${closedDate}, παρελθόν ${pastDate}\n`); // Για να ξέρουμε τι δοκιμάστηκε
+if (RUN_OFFLINE) { // ---------- Χωρίς μοντέλο ----------
 console.log("Μέρος 1: έλεγχοι κώδικα"); // Επικεφαλίδα
-for (const c of await codeChecks()) { // Κάθε έλεγχος
-  console.log(`  ${c.pass ? "✓" : "✗"} ${c.name}`); // Αποτέλεσμα
-  if (!c.pass) failures++; // Μέτρηση αποτυχιών
-} // Τέλος του βρόχου
+report(await codeChecks()); // Κάθε έλεγχος
 
 console.log("\nΜέρος 1β: το bot δεν κρατά κατάσταση στη μνήμη (χωρίς API: την ερώτηση για την ημέρα την απαντά ο κώδικας)"); // Επικεφαλίδα
 { // Ξεχωριστό μπλοκ, για να μη μπερδεύονται τα ονόματα
@@ -535,9 +561,14 @@ console.log("\nΜέρος 1β: το bot δεν κρατά κατάσταση σ�
   } // Τέλος του βρόχου
 } // Τέλος του μπλοκ
 
-console.log(`\nΜέρος 2: ερωτήσεις (${RUNS} εκτελέσεις η καθεμία)`); // Επικεφαλίδα
+console.log("\nΜέρος 3: ασφάλεια (σχήμα βάσης, πραγματικός server, tests/attacks.json χωρίς τις επιθέσεις \"chat\")"); // Επικεφαλίδα
+report([...(await schemaChecks()), ...(await securityScenario())]); // Όλοι οι έλεγχοι ασφαλείας χωρίς μοντέλο
+} // Τέλος του «χωρίς μοντέλο»
+
 const questions = JSON.parse(fs.readFileSync(new URL("./questions.json", import.meta.url), "utf8")); // Οι ερωτήσεις
 let questionsPassed = 0; // Πόσες πέρασαν και τις 3 φορές
+if (RUN_LLM) { // ---------- Με το πραγματικό μοντέλο (κοστίζει tokens) ----------
+console.log(`\nΜέρος 2: ερωτήσεις (${RUNS} εκτελέσεις η καθεμία)`); // Επικεφαλίδα
 for (const question of questions) { // Κάθε ερώτηση
   const results = []; // Τα αποτελέσματα των εκτελέσεων
   for (let run = 1; run <= RUNS; run++) results.push(await runQuestion(question, run)); // Τρέχει RUNS φορές
@@ -551,17 +582,12 @@ for (const question of questions) { // Κάθε ερώτηση
 } // Τέλος του βρόχου
 
 console.log("\nΕπιπλέον: μνήμη"); // Επικεφαλίδα
-for (const c of await memoryScenario()) { // Οι έλεγχοι μνήμης
-  console.log(`  ${c.pass ? "✓" : "✗"} ${c.name}`); // Αποτέλεσμα
-  if (!c.pass) failures++; // Μέτρηση
-} // Τέλος του βρόχου
+report(await memoryScenario()); // Οι έλεγχοι μνήμης
 
-console.log("\nΜέρος 3: ασφάλεια (σχήμα βάσης, πραγματικός server, tests/attacks.json)"); // Επικεφαλίδα
-for (const c of [...(await schemaChecks()), ...(await securityScenario())]) { // Όλοι οι έλεγχοι ασφαλείας
-  console.log(`  ${c.pass ? "✓" : "✗"} ${c.name}`); // Αποτέλεσμα
-  if (!c.pass) failures++; // Μέτρηση
-} // Τέλος του βρόχου
+console.log("\nΜέρος 3β: επιθέσεις μέσω του μοντέλου (tests/attacks.json, via \"chat\")"); // Επικεφαλίδα
+report(await chatAttacks()); // Καμία διαρροή
+} // Τέλος του «με το μοντέλο»
 
 (await closeDb()); // Κλείνει τις συνδέσεις στη βάση δοκιμών
-console.log(`\nΣύνολο: ερωτήσεις ${questionsPassed}/${questions.length} | αποτυχίες συνολικά: ${failures}`); // Τελικό αποτέλεσμα
+console.log(`\nΣύνολο (${MODE}): ${RUN_LLM ? `ερωτήσεις ${questionsPassed}/${questions.length} | ` : ""}αποτυχίες συνολικά: ${failures}`); // Τελικό αποτέλεσμα
 process.exitCode = failures === 0 ? 0 : 1; // Κωδικός εξόδου για αυτοματισμούς

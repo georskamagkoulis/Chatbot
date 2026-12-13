@@ -1,0 +1,64 @@
+# CI: σε κάθε push εγκαθιστά τις εξαρτήσεις, ελέγχει το business.json και τρέχει τα τεστ ΧΩΡΙΣ μοντέλο.
+# Δεν χρειάζεται κανένα μυστικό: η βάση είναι μια προσωρινή PostgreSQL μέσα στο ίδιο το job,
+# και τα API_KEY / BASE_URL / MODEL είναι ψεύτικες τιμές (το test:offline δεν καλεί ποτέ το μοντέλο).
+name: CI
+
+on:
+  push:            # Σε κάθε push, σε όποιο branch
+  workflow_dispatch: # Και χειροκίνητα, από την καρτέλα Actions
+
+permissions:
+  contents: read   # Μόνο ανάγνωση του κώδικα
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    # Προσωρινή PostgreSQL μόνο για τα τεστ: σβήνεται μαζί με το job
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres     # Όχι μυστικό: η βάση ζει μόνο όσο τρέχει το job
+          POSTGRES_DB: chatbot_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # Η βάση των τεστ (τα τεστ τη σβήνουν και τη γεμίζουν από την αρχή)
+      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/chatbot_test
+      # Το config.js θέλει DATABASE_URL· τα τεστ το αντικαθιστούν με το TEST_DATABASE_URL και αρνούνται να τρέξουν αν είναι ίδια
+      DATABASE_URL: postgres://not-used:not-used@localhost:5432/not_used
+      # Ψεύτικες τιμές: το test:offline δεν καλεί το μοντέλο (νεκρή διεύθυνση, για σιγουριά)
+      API_KEY: ci-dummy-not-a-secret
+      BASE_URL: http://127.0.0.1:9
+      MODEL: ci-dummy
+
+    steps:
+      - name: Λήψη του κώδικα
+        uses: actions/checkout@v4
+
+      - name: Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22       # Το package.json ζητά ≥ 20.6
+          cache: npm
+
+      - name: Εγκατάσταση εξαρτήσεων (ακριβώς όπως στο package-lock.json)
+        run: npm ci
+
+      - name: Έλεγχος του data/business.json
+        run: npm run check-config
+
+      - name: Κενό .env (τα scripts του npm το διαβάζουν με --env-file· οι τιμές έρχονται από το env παραπάνω)
+        run: touch .env
+
+      - name: Τεστ χωρίς μοντέλο
+        run: npm run test:offline

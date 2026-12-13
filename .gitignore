@@ -1,11 +1,25 @@
-# Αρχείο με μυστικά κλειδιά — δεν ανεβαίνει ποτέ στο git
+# ---------- Μυστικά ----------
+# Αρχείο με μυστικά κλειδιά (API_KEY, DATABASE_URL κ.λπ.) — δεν ανεβαίνει ποτέ στο git. Το πρότυπο είναι το .env.example.
 .env
-# Φάκελος με εξαρτήσεις του npm — ξαναδημιουργείται με npm install
-node_modules/
-# Κρατήσεις πελατών — δεδομένα, όχι κώδικας (δημιουργείται αυτόματα με την πρώτη κράτηση)
-data/bookings.json
-# Η βάση SQLite και τα αρχεία WAL της (chatbot.db, chatbot.db-wal, chatbot.db-shm) — δεδομένα πελατών, όχι κώδικας
-data/*.db*
+.env.*
+!.env.example
+# Ρυθμίσεις του Neon CLI για αυτόν τον υπολογιστή (neon init)
 .neon
-# Log των τεστ (npm test 2> tests/log.txt)
+
+# ---------- Εξαρτήσεις ----------
+# Φάκελος με εξαρτήσεις του npm — ξαναδημιουργείται με npm ci / npm install
+node_modules/
+
+# ---------- Δεδομένα πελατών ----------
+# Παλιές κρατήσεις σε JSON (πριν την PostgreSQL) — δεδομένα, όχι κώδικας
+data/bookings.json
+# Η παλιά βάση SQLite και τα αρχεία WAL της (chatbot.db, chatbot.db-wal, chatbot.db-shm) — δεδομένα πελατών, όχι κώδικας
+data/*.db*
+# Αντίγραφα ασφαλείας της βάσης (pg_dump) — περιέχουν προσωπικά δεδομένα πελατών
+backups/
+*.dump
+
+# ---------- Logs ----------
+# Κάθε αρχείο log (π.χ. npm test 2> tests/log.txt, npm-debug.log)
+*.log
 tests/log.txt

@@ -1,0 +1,87 @@
+# Αντίγραφο ασφαλείας της βάσης παραγωγής: κάθε βράδυ και χειροκίνητα (Actions → «Αντίγραφο βάσης» → Run workflow).
+# pg_dump σε μορφή custom → κρυπτογράφηση με gpg (AES-256) → artifact που κρατιέται 14 ημέρες.
+#
+# Χρειάζεται δύο μυστικά (Settings → Secrets and variables → Actions → New repository secret):
+#   DATABASE_URL       η βάση παραγωγής (ίδια τιμή με το Vercel). Καλύτερα η «unpooled»/direct σύνδεση του Neon.
+#   BACKUP_PASSPHRASE  μια μεγάλη τυχαία φράση για την κρυπτογράφηση. Φύλαξέ τη και ΕΚΤΟΣ GitHub (π.χ. password manager):
+#                      χωρίς αυτήν το αντίγραφο δεν ανοίγει.
+# Γιατί κρυπτογράφηση: το repository είναι δημόσιο, και τα artifacts δημόσιου repository τα κατεβάζει όποιος έχει λογαριασμό GitHub.
+# Επαναφορά: docs/RESTORE.md
+name: Αντίγραφο βάσης
+
+on:
+  schedule:
+    - cron: "30 1 * * *"   # Κάθε μέρα 01:30 UTC (03:30 ή 04:30 ώρα Ελλάδας)
+  workflow_dispatch:        # Και χειροκίνητα
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-backup          # Ποτέ δύο backups ταυτόχρονα
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PG_MAJOR: "18"        # Ίδια κύρια έκδοση με τη βάση (το Neon τρέχει PostgreSQL 18). Το pg_dump πρέπει να είναι ίδιο ή νεότερο.
+
+    steps:
+      - name: Έλεγχος μυστικών
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          # Σταματά με σαφές μήνυμα αν λείπει κάποιο μυστικό (χωρίς να τυπώνει τις τιμές)
+          missing=""
+          [ -n "$DATABASE_URL" ] || missing="$missing DATABASE_URL"
+          [ -n "$BACKUP_PASSPHRASE" ] || missing="$missing BACKUP_PASSPHRASE"
+          if [ -n "$missing" ]; then
+            echo "::error::Λείπουν τα μυστικά:$missing (Settings → Secrets and variables → Actions)"
+            exit 1
+          fi
+
+      - name: Εγκατάσταση pg_dump ${{ env.PG_MAJOR }} (από το επίσημο αποθετήριο της PostgreSQL)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq "postgresql-client-${PG_MAJOR}"
+          "/usr/lib/postgresql/${PG_MAJOR}/bin/pg_dump" --version
+
+      - name: pg_dump (format custom) και κρυπτογράφηση
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077                                   # Τα αρχεία μόνο για τον χρήστη του runner
+          BIN="/usr/lib/postgresql/${PG_MAJOR}/bin"
+          STAMP="$(date -u +%Y-%m-%dT%H-%MZ)"
+          mkdir -p backups
+          DUMP="$RUNNER_TEMP/chatbot-$STAMP.dump"     # Το ακρυπτογράφητο μένει ΕΚΤΟΣ του φακέλου που ανεβαίνει
+
+          # Το αντίγραφο: format custom (συμπιεσμένο, επαναφέρεται με pg_restore), χωρίς ιδιοκτήτες/δικαιώματα του παρόχου
+          "$BIN/pg_dump" --format=custom --no-owner --no-privileges --dbname="$DATABASE_URL" --file="$DUMP"
+
+          # Έλεγχος ότι το αρχείο διαβάζεται και έχει τους πίνακες της εφαρμογής
+          "$BIN/pg_restore" --list "$DUMP" > "$RUNNER_TEMP/toc.txt"
+          for t in bookings messages sessions llm_usage session_usage; do
+            grep -q "TABLE public $t " "$RUNNER_TEMP/toc.txt" || { echo "::error::Το αντίγραφο δεν έχει τον πίνακα $t"; exit 1; }
+          done
+
+          # Κρυπτογράφηση με τη φράση (η φράση περνά από αρχείο-περιγραφέα, όχι από τη γραμμή εντολών)
+          gpg --batch --yes --pinentry-mode loopback --symmetric --cipher-algo AES256 \
+              --passphrase-fd 3 --output "backups/chatbot-$STAMP.dump.gpg" "$DUMP" 3<<<"$BACKUP_PASSPHRASE"
+          rm -f "$DUMP"
+          ls -lh backups
+
+      - name: Ανέβασμα ως artifact (14 ημέρες)
+        uses: actions/upload-artifact@v4
+        with:
+          name: db-backup-${{ github.run_number }}
+          path: backups/*.dump.gpg
+          retention-days: 14
+          if-no-files-found: error
