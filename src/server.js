@@ -106,22 +106,28 @@ app.use((err, req, res, next) => { // Το Express αναγνωρίζει το e
 }); // Τέλος του error handler
 
 // ---------- 5) Εκκίνηση ----------
+// Στο Vercel ο server ΔΕΝ ανοίγει δική του θύρα: το Vercel παίρνει το app από το export default παρακάτω και το τρέχει ως Function.
+// Το Vercel ορίζει μόνο του τη μεταβλητή VERCEL· τοπικά (npm run dev) και σε άλλους παρόχους (Render κ.λπ.) ο server ακούει κανονικά στο PORT.
 
-const server = app.listen(config.port, (error) => { // Ξεκινά να ακούει στη θύρα: το PORT το δίνει ο πάροχος hosting (process.env.PORT, μέσω config.js), αλλιώς 3000
-  if (error) { // Π.χ. η θύρα είναι πιασμένη από άλλο πρόγραμμα
-    console.error(`[server] Δεν ξεκίνησε στη θύρα ${config.port}: ${error.message}`); // Καθαρό μήνυμα
-    process.exit(1); // Σταματά με κωδικό σφάλματος
-  } // Τέλος του ελέγχου
-  const origins = config.allowedOrigins.length > 0 ? config.allowedOrigins.join(", ") : "καμία (μόνο κλήσεις εκτός browser)"; // Για το μήνυμα εκκίνησης
-  console.log(`Server στο http://localhost:${config.port} | Μοντέλο: ${config.model} | Επιτρεπτές σελίδες: ${origins}`); // Επιβεβαίωση
-}); // Τέλος της εκκίνησης
+if (!process.env.VERCEL) { // Όχι στο Vercel
+  const server = app.listen(config.port, (error) => { // Ξεκινά να ακούει στη θύρα: το PORT το δίνει ο πάροχος hosting (process.env.PORT, μέσω config.js), αλλιώς 3000
+    if (error) { // Π.χ. η θύρα είναι πιασμένη από άλλο πρόγραμμα
+      console.error(`[server] Δεν ξεκίνησε στη θύρα ${config.port}: ${error.message}`); // Καθαρό μήνυμα
+      process.exit(1); // Σταματά με κωδικό σφάλματος
+    } // Τέλος του ελέγχου
+    const origins = config.allowedOrigins.length > 0 ? config.allowedOrigins.join(", ") : "καμία (μόνο κλήσεις εκτός browser)"; // Για το μήνυμα εκκίνησης
+    console.log(`Server στο http://localhost:${config.port} | Μοντέλο: ${config.model} | Επιτρεπτές σελίδες: ${origins}`); // Επιβεβαίωση
+  }); // Τέλος της εκκίνησης
 
-// ---------- 6) Τερματισμός ----------
+  // ---------- 6) Τερματισμός ----------
 
-function shutdown(signal) { // Ο πάροχος στέλνει SIGTERM πριν σταματήσει ή αντικαταστήσει τον server (π.χ. σε νέο deploy)
-  console.log(`[server] ${signal}: κλείσιμο`); // Στο log
-  server.close(() => closeDb().finally(() => process.exit(0))); // Τελειώνει τα αιτήματα που τρέχουν, κλείνει τις συνδέσεις της βάσης, βγαίνει
-  setTimeout(() => process.exit(1), 10_000).unref(); // Αν κάτι κολλήσει, έξοδος σε 10"
-} // Τέλος της shutdown
-process.on("SIGTERM", () => shutdown("SIGTERM")); // Από τον πάροχο
-process.on("SIGINT", () => shutdown("SIGINT")); // Ctrl+C στο terminal
+  const shutdown = (signal) => { // Ο πάροχος στέλνει SIGTERM πριν σταματήσει ή αντικαταστήσει τον server (π.χ. σε νέο deploy)
+    console.log(`[server] ${signal}: κλείσιμο`); // Στο log
+    server.close(() => closeDb().finally(() => process.exit(0))); // Τελειώνει τα αιτήματα που τρέχουν, κλείνει τις συνδέσεις της βάσης, βγαίνει
+    setTimeout(() => process.exit(1), 10_000).unref(); // Αν κάτι κολλήσει, έξοδος σε 10"
+  }; // Τέλος της shutdown
+  process.on("SIGTERM", () => shutdown("SIGTERM")); // Από τον πάροχο
+  process.on("SIGINT", () => shutdown("SIGINT")); // Ctrl+C στο terminal
+} // Τέλος του «όχι στο Vercel»
+
+export default app; // Για το Vercel (το express.static εκεί αγνοείται: τα αρχεία του public/ τα σερβίρει το ίδιο το Vercel)

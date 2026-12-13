@@ -67,6 +67,17 @@ TEST_DATABASE_URL=postgres://…/chatbot_test
 Το `PORT` **δεν** το βάζεις: ο πάροχος το ορίζει μόνος του και ο server το διαβάζει από το `process.env.PORT`.
 Τα μυστικά (`API_KEY`, `DATABASE_URL`) μπαίνουν μόνο στις ρυθμίσεις του παρόχου, ποτέ σε αρχείο του repository.
 
+### 2β. Εναλλακτικά: Vercel (δωρεάν πλάνο Hobby)
+
+1. Εγγραφή στο https://vercel.com με το GitHub.
+2. **Add New → Project**, επιλογή του repository, **Import**. Framework: εντοπίζεται μόνο του (Express). Build και start commands: όπως τα προτείνει.
+3. **Environment Variables**: ίδιες με τον πίνακα παραπάνω (`API_KEY`, `BASE_URL`, `MODEL`, `DATABASE_URL`, `TRUST_PROXY=1`, `TIMEZONE`, `ALLOWED_ORIGINS`).
+4. **Deploy**. Το URL είναι της μορφής `https://όνομα.vercel.app`.
+
+Στο Vercel ο server δεν ανοίγει δική του θύρα: το Vercel παίρνει το app από το `export default` του `src/server.js` (το καταλαβαίνει από τη μεταβλητή `VERCEL`, που ορίζει μόνο του).
+Τα αρχεία του `public/` (`widget.js`, `demo.html`) τα σερβίρει απευθείας το Vercel.
+Το όριο «αιτήματα ανά IP ανά λεπτό» μετριέται χωριστά σε κάθε αντίγραφο του server, άρα είναι πιο χαλαρό· τα όρια ανά συζήτηση και ανά ημέρα είναι στη βάση και ισχύουν κανονικά.
+
 ### 3. Πρώτη εκκίνηση
 
 1. Μετά το deploy, άνοιξε `https://ο-server-σου/health`. Πρέπει να δεις `{"status":"ok"}`.
