@@ -19,7 +19,8 @@
     <p>Το widget μπαίνει σε οποιαδήποτε σελίδα με ένα μόνο script tag (δείτε τον κώδικα αυτής της σελίδας).</p>
   </main>
 
-  <!-- Η ενσωμάτωση: ένα script tag. Το data-api λέει στο widget πού είναι ο server. -->
-  <script src="widget.js" data-api="http://localhost:3000" data-title="Ψαλίδι & Λεπίδα" defer></script>
+  <!-- Η ενσωμάτωση: ένα script tag. Εδώ χωρίς data-api: η σελίδα σερβίρεται από τον ίδιο τον server (τοπικά ή στο Vercel),
+       οπότε το widget μιλά με τον server από τον οποίο φορτώθηκε. Σε άλλο site: data-api="https://ο-server-σου". -->
+  <script src="widget.js" data-title="Ψαλίδι & Λεπίδα" defer></script>
 </body>
 </html>
